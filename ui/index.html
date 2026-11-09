@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChamberTech Stress Test</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Outline icons from Lucide (ISC) -->
+  <svg hidden aria-hidden="true">
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <img class="logo" src="ct.png" alt="ChamberTech">
+    <div class="brand">
+      <strong>Stress test</strong>
+      <span class="meta">by ChamberTech · v<span id="version">1.0.0</span></span>
+    </div>
+    <span class="chip num" title="Processor temperature"><span class="dot"></span>CPU <span id="chip-cpu">–</span></span>
+    <span class="chip num" title="Graphics card temperature"><span class="dot"></span>GPU <span id="chip-gpu">–</span></span>
+    <span class="chip num" title="Processor clock speed"><span class="dot"></span><span id="chip-clock">–</span></span>
+  </header>
+
+  <main>
+    <section id="home">
+      <div class="client">
+        <label for="client">Client</label>
+        <input id="client" type="text" maxlength="60" placeholder="Name that goes on the report" autocomplete="off">
+        <span id="pc" class="meta"></span>
+      </div>
+
+      <div class="duo">
+        <div class="card">
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Stability test</h2>
+          <p>Loads every core, the memory and the graphics card, and checks every answer. One wrong result, one hardware error or a crash fails the test.</p>
+          <div class="seg" id="lengths" role="radiogroup" aria-label="Test length">
+            <label><input type="radio" name="len" value="10"><strong>Quick · 10 min</strong><span>Catches obvious problems</span></label>
+            <label><input type="radio" name="len" value="30" checked><strong>Standard · 30 min</strong><span>Run this after every tune</span></label>
+            <label><input type="radio" name="len" value="60"><strong>Extended · 1 hour</strong><span>For aggressive overclocks</span></label>
+            <label><input type="radio" name="len" value="480"><strong>Overnight · 8 hours</strong><span>The enthusiast bar</span></label>
+          </div>
+          <button id="start-stability" class="btn btn-primary btn-lg" type="button">Start stability test</button>
+        </div>
+
+        <div class="card">
+          <h2><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>Benchmark</h2>
+          <p>Four game-style tests at a fixed 1080p, about 90 seconds. Run it before the tune and again after. The report shows the difference.</p>
+          <div class="seg" id="labels" role="radiogroup" aria-label="Which run is this">
+            <label><input type="radio" name="label" value="Before" checked><strong>Before the tune</strong><span>Stock settings</span></label>
+            <label><input type="radio" name="label" value="After"><strong>After the tune</strong><span>Tuned settings</span></label>
+          </div>
+          <p class="meta">Close games, browsers and overlays first. Same conditions for both runs.</p>
+          <button id="start-benchmark" class="btn btn-outline btn-lg" type="button">Start benchmark</button>
+        </div>
+      </div>
+
+      <div id="driver-notice" class="notice" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+        <p><strong>Processor temperature is not available yet.</strong> Windows only allows it through the PawnIO driver. Install it, then reopen this app. Everything else works without it.</p>
+        <button class="btn" type="button" data-url="https://github.com/namazso/PawnIO.Setup/releases/latest">Get PawnIO</button>
+      </div>
+
+      <div class="section-head">
+        <h2>Results on this PC</h2>
+        <button id="open-report" class="btn" type="button" hidden>Open client report</button>
+      </div>
+      <div id="records" class="rows"></div>
+    </section>
+
+    <section id="running" hidden>
+      <div class="run-head">
+        <div>
+          <p class="meta" id="run-kind"></p>
+          <p class="run-phase" id="run-phase">Starting</p>
+        </div>
+        <button id="stop" class="btn btn-danger" type="button">Stop test</button>
+      </div>
+      <div class="bar"><i id="run-bar"></i></div>
+      <p class="meta num" id="run-time"></p>
+      <div class="tiles" id="run-tiles"></div>
+      <div class="chart-box" id="run-chart"></div>
+      <p class="meta" style="margin-top:12px">Leave the PC alone while this runs. It will feel slow and the fans will be loud. That is the point.</p>
+    </section>
+
+    <section id="report" hidden>
+      <div class="report-bar">
+        <button id="report-back" class="btn btn-ghost" type="button"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+        <span class="grow"></span>
+        <button id="report-print" class="btn" type="button">Print or save as PDF</button>
+        <button id="report-save" class="btn btn-primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Save report</button>
+      </div>
+      <div id="report-sheet"></div>
+    </section>
+  </main>
+
+  <footer class="footbar">
+    <span>Results are saved on this PC only. Nothing is uploaded.</span>
+    <button type="button" class="site-link" data-url="https://www.chambertech.net/">chambertech.net</button>
+  </footer>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="mock.js"></script>
+  <script src="report.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,77 @@
+name: Build and self-test
+
+# Builds the installer on a real Windows machine and runs the app's headless self-test there:
+# a clean stability run must pass, a run with one corrupted result must fail, and the benchmark
+# must produce scores. The installer and the self-test output are private downloads on the run page.
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  LHM_URL: https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.6/LibreHardwareMonitor.zip
+  LHM_SHA256: 086d9f1b5a99e643edc2cfaaac16051685b551e4c5ac0b32a57c58c0e529c001
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build the sensor helper
+        shell: pwsh
+        run: |
+          Invoke-WebRequest $env:LHM_URL -OutFile lhm.zip
+          $hash = (Get-FileHash lhm.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:LHM_SHA256) { throw "LibreHardwareMonitor.zip hash mismatch: $hash" }
+          Expand-Archive lhm.zip -DestinationPath lhm
+          # Library and its dependencies only; skip the GUI's own assemblies.
+          Get-ChildItem lhm -Filter *.dll | Where-Object { $_.Name -notmatch '^(Aga\.|OxyPlot|Microsoft\.Win32\.TaskScheduler)' } | Copy-Item -Destination sensors/bin
+          Copy-Item lhm/LibreHardwareMonitor.exe.config sensors/bin/sensors.exe.config
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /optimize+ /platform:x64 /target:exe /out:sensors\bin\sensors.exe /r:sensors\bin\LibreHardwareMonitorLib.dll /r:System.Management.dll sensors\sensors.cs
+          if ($LASTEXITCODE -ne 0) { throw "sensor helper failed to compile" }
+          Get-ChildItem sensors/bin | Format-Table Name, Length
+
+      - name: Sensor helper prints a reading
+        shell: pwsh
+        run: |
+          $p = Start-Process sensors\bin\sensors.exe -RedirectStandardOutput sensors.out -RedirectStandardError sensors.err -PassThru -NoNewWindow
+          Start-Sleep 6
+          Stop-Process $p -Force
+          Get-Content sensors.err
+          $line = Get-Content sensors.out -TotalCount 1
+          $line
+          if (-not ($line | ConvertFrom-Json).PSObject.Properties['pawnio']) { throw "sensor helper produced no reading" }
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test -- --nocapture
+
+      - name: Report self-check
+        run: node ui/report.js
+
+      - name: Build the installer
+        run: npx --yes @tauri-apps/cli@2 build
+
+      - name: Self-test on Windows
+        shell: pwsh
+        run: |
+          Copy-Item sensors/bin/* src-tauri/target/release/
+          $p = Start-Process src-tauri\target\release\chamber-stress-test.exe -ArgumentList '--selftest', "$PWD\selftest.json" -Wait -PassThru
+          Get-Content selftest.json
+          if ($p.ExitCode -ne 0) { throw "self-test failed with exit code $($p.ExitCode)" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chambertech-stress-test
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            selftest.json
+          retention-days: 30

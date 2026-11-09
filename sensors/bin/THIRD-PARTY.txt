@@ -1,0 +1,9 @@
+sensors.exe reads hardware sensors through LibreHardwareMonitorLib.
+
+LibreHardwareMonitor  https://github.com/LibreHardwareMonitor/LibreHardwareMonitor
+License: Mozilla Public License 2.0  https://www.mozilla.org/MPL/2.0/
+The library and the other .dll files in this folder are unmodified copies from the official
+v0.9.6 release. Their source is available at the address above.
+
+CPU temperature, power and voltage additionally need the PawnIO driver, which is not included.
+PawnIO  https://github.com/namazso/PawnIO.Setup

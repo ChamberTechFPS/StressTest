@@ -1,0 +1,6 @@
+/src-tauri/target/
+/src-tauri/gen/
+.DS_Store
+.claude/
+/sensors/bin/*
+!/sensors/bin/THIRD-PARTY.txt
