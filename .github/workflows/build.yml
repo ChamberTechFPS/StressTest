@@ -41,11 +41,7 @@ jobs:
       - name: Sensor helper prints a reading
         shell: pwsh
         run: |
-          $p = Start-Process sensors\bin\sensors.exe -RedirectStandardOutput sensors.out -RedirectStandardError sensors.err -PassThru -NoNewWindow
-          Start-Sleep 6
-          Stop-Process $p -Force
-          Get-Content sensors.err
-          $line = Get-Content sensors.out -TotalCount 1
+          $line = & sensors\bin\sensors.exe --once
           $line
           if (-not ($line | ConvertFrom-Json).PSObject.Properties['pawnio']) { throw "sensor helper produced no reading" }
 

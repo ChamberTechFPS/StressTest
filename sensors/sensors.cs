@@ -106,16 +106,22 @@ static class Program
         return Math.Max(a.Value, b.Value);
     }
 
-    static int Main()
+    static int Main(string[] args)
     {
-        // Parent gone -> stdin closes -> exit.
-        Thread watch = new Thread(delegate ()
+        // --once: print a single reading and exit (used by the build to check the helper works).
+        bool once = args.Length > 0 && args[0] == "--once";
+        int pass = 0;
+        if (!once)
         {
-            try { while (Console.In.Read() != -1) { } } catch { }
-            Environment.Exit(0);
-        });
-        watch.IsBackground = true;
-        watch.Start();
+            // Parent gone -> stdin closes -> exit.
+            Thread watch = new Thread(delegate ()
+            {
+                try { while (Console.In.Read() != -1) { } } catch { }
+                Environment.Exit(0);
+            });
+            watch.IsBackground = true;
+            watch.Start();
+        }
 
         string ram = Ram(), board = Board();
         float baseMhz = BaseMhz();
@@ -200,6 +206,9 @@ static class Program
                 catch (Exception e) { openError = e.GetType().Name + ": " + e.Message; }
             }
 
+            // Loads and counters need two samples before they mean anything.
+            if (once && pass++ == 0) { Thread.Sleep(1000); continue; }
+
             float? clockAvg = clocks > 0 ? clockSum / clocks : null;
             bool estimated = false;
             if (!clockAvg.HasValue && perf != null && baseMhz > 0)
@@ -230,6 +239,7 @@ static class Program
             o.Append("}");
             Console.Out.WriteLine(o.ToString());
             Console.Out.Flush();
+            if (once) return 0;
             Thread.Sleep(1000);
         }
     }
