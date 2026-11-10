@@ -90,9 +90,12 @@ function tempChart(st, colors = {}) {
   });
 }
 
+// A single-part test only speaks for that part, and the headline has to say so.
+const part = (st) => (st.test && st.test !== "full" ? `${st.test_name}: ` : "");
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const VERDICTS = {
-  pass: (st) => ["pass", "✓", "Stable", `Zero errors in ${fmtDur(st.ran_secs)} of verified load.`],
-  fail: (st) => ["fail", "✕", "Not stable", `Failed ${fmtDur(st.ran_secs)} into a ${fmtDur(st.planned_secs)} test.`],
+  pass: (st) => ["pass", "✓", cap(`${part(st)}stable`), `Zero errors in ${fmtDur(st.ran_secs)} of verified load.`],
+  fail: (st) => ["fail", "✕", cap(`${part(st)}not stable`), `Failed ${fmtDur(st.ran_secs)} into a ${fmtDur(st.planned_secs)} test.`],
   crashed: (st) => ["fail", "✕", "Not stable", `The PC crashed or restarted ${fmtDur(st.ran_secs)} into the test.`],
   stopped: (st) => ["part", "!", "Test stopped early", `No errors in the ${fmtDur(st.ran_secs)} it ran, out of ${fmtDur(st.planned_secs)} planned. Not a full result.`],
 };
@@ -101,7 +104,10 @@ const WHAT = {
   "Each core on its own": "One core at a time at its top clock speed. Catches a core that is undervolted too far.",
   "All cores at full heat": "Every core on heavy AVX math. Catches voltage and cooling problems.",
   "Memory": "Fills free memory with a pattern and reads it back. Catches unstable RAM timings.",
-  "Graphics card": "Full graphics load with frames compared pixel for pixel. Catches artifacts and driver crashes.",
+  "Memory and processor together": "Memory test with the processor loaded and hot. Catches memory controller problems.",
+  "Graphics card at full load": "Full graphics load with frames compared pixel for pixel. Catches artifacts and overheating.",
+  "Graphics card at changing load": "Steps the card between 30% and 100% load. Catches undervolts that only crash at partial load.",
+  "Processor switching on and off": "All cores jumping between idle and full load. Catches voltage dips on load changes.",
   "Everything at once": "Processor and graphics card together, switching on and off. Catches power delivery problems.",
 };
 
@@ -110,13 +116,18 @@ function stabilitySection(st) {
   const problems = [...st.faults.map((f) => `${f.source}: ${f.detail} (${fmtDur(f.secs)} in)`), ...st.events.filter((e) => e.severity === "fail").map((e) => `Windows error log: ${e.what}`)];
   const bad = st.verdict === "fail" || st.verdict === "crashed";
 
-  const started = new Map((st.phases ?? []).map((p) => [p.name, p]));
-  const names = st.phases?.length ? Object.keys(WHAT).filter((n) => started.has(n) || st.gpu_name || !["Graphics card", "Everything at once"].includes(n)) : [];
+  // Long tests repeat each phase in rounds, so add the rounds up per phase.
+  const phases = st.phases ?? [];
+  const names = [...new Set([...(st.planned ?? []), ...phases.map((p) => p.name)])];
   const rows = names.map((name) => {
-    const p = started.get(name);
-    const done = p && p.start + p.secs <= st.ran_secs + 1;
-    const state = done ? `<span class="yes">✓ Passed</span>` : p ? (bad ? `<span class="no">✕ Failed here</span>` : `<span class="na">Stopped here</span>`) : `<span class="na">Not reached</span>`;
-    return `<tr><td><strong>${esc(name)}</strong><br><span class="sub">${esc(WHAT[name])}</span></td><td class="n">${p ? fmtDur(Math.min(p.secs, Math.max(st.ran_secs - p.start, 0))) : "–"}</td><td class="n">${state}</td></tr>`;
+    const mine = phases.filter((p) => p.name === name);
+    const ran = mine.reduce((sum, p) => sum + Math.min(p.secs, Math.max(st.ran_secs - p.start, 0)), 0);
+    const cut = mine.some((p) => p.start + p.secs > st.ran_secs + 1); // the test ended inside this phase
+    const last = phases[phases.length - 1]?.name === name;
+    const state = !mine.length ? `<span class="na">Not reached</span>`
+      : cut && last && st.verdict !== "pass" ? (bad ? `<span class="no">✕ Failed here</span>` : `<span class="na">Stopped here</span>`)
+      : `<span class="yes">✓ Passed</span>`;
+    return `<tr><td><strong>${esc(name)}</strong><br><span class="sub">${esc(WHAT[name] ?? "")}</span></td><td class="n">${mine.length ? fmtDur(ran) : "–"}</td><td class="n">${state}</td></tr>`;
   });
   const failEvents = st.events.filter((e) => e.severity === "fail").length;
   rows.push(`<tr><td><strong>Windows hardware error log</strong><br><span class="sub">Windows records it when the processor or memory catches itself making a mistake.</span></td><td class="n">whole test</td><td class="n">${failEvents ? `<span class="no">✕ ${failEvents} logged</span>` : `<span class="yes">✓ 0 errors</span>`}</td></tr>`);
@@ -135,7 +146,7 @@ function stabilitySection(st) {
 
   const work = [
     st.cpu_checks ? `${fmtInt(st.cpu_checks)} processor results checked against known answers (${esc(st.simd)}, ${st.threads} threads)` : "",
-    st.ram_verified_gb >= 0.1 ? `${st.ram_verified_gb.toFixed(st.ram_verified_gb < 10 ? 1 : 0)} GB of memory written and read back` : "",
+    st.ram_verified_gb >= 0.1 ? `${st.ram_verified_gb.toFixed(st.ram_verified_gb < 10 ? 1 : 0)} GB of memory written and read back${st.ram_tested_gb ? ` (${fmtInt((st.ram_verified_gb / st.ram_tested_gb) * 100)}% coverage of ${st.ram_tested_gb.toFixed(0)} GB)` : ""}` : "",
     st.gpu_checks ? `${fmtInt(st.gpu_frames)} frames rendered, ${fmtInt(st.gpu_checks)} compared pixel for pixel` : "",
   ].filter(Boolean);
 
@@ -144,6 +155,7 @@ function stabilitySection(st) {
   <div class="verdict ${cls}"><span class="mark">${mark}</span><div><b>${title}</b>${esc(line)}</div></div>
   ${problems.length ? `<h2>What went wrong</h2><ul>${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}
   <h2>What was tested</h2>
+  ${st.test_name ? `<p class="sub" style="margin-bottom:8px">${esc(st.test_name)} test${st.profile_name && st.profile_name !== st.test_name ? `, ${esc(st.profile_name)} profile` : ""}, ${fmtDur(st.planned_secs)} planned.${st.test !== "full" ? ` Only the ${esc(st.test_name.toLowerCase())} was tested.` : ""}</p>` : ""}
   <table><tr><th>Test</th><th class="n">Time</th><th class="n">Result</th></tr>${rows.join("")}</table>
   ${work.length ? `<p class="sub" style="margin-top:10px">${work.join(" · ")}</p>` : ""}
   ${tiles.length ? `<h2>Temperatures and clocks</h2><div class="tiles">${tiles.map((t) => `<div class="tile"><b>${t[0]}</b><span>${t[1]}</span></div>`).join("")}</div>` : ""}
@@ -246,6 +258,12 @@ if (typeof module !== "undefined" && require.main === module) {
   assert.equal(esc(`<a onclick="x">`), "&lt;a onclick=&quot;x&quot;&gt;");
   const st = { verdict: "fail", ran_secs: 192, planned_secs: 1800, faults: [{ secs: 190, source: "RAM", detail: "<b>bad</b>" }], events: [], phases: [{ name: "Each core on its own", start: 0, secs: 360 }], stats: {}, samples: [] };
   const html = reportHtml({ stability: { id: "1-stability", time: 1, client: "<script>", system: {}, app_version: "1", stability: st } });
-  assert(html.includes("Not stable") && html.includes("Failed here") && !html.includes("<script>") && !html.includes("<b>bad</b>"));
+  assert(!html.includes("Not reached") && html.includes("Not stable") && html.includes("Failed here") && !html.includes("<script>") && !html.includes("<b>bad</b>"));
+  // A processor-only pass must not read as "the PC is stable", and unreached phases must show.
+  const cpu = { ...st, verdict: "stopped", faults: [], test: "cpu", test_name: "Processor", profile_name: "Balanced", planned: ["Each core on its own", "All cores at full heat"], phases: [{ name: "Each core on its own", start: 0, secs: 100 }, { name: "Each core on its own", start: 150, secs: 100 }] };
+  const partial = stabilitySection(cpu);
+  assert(partial.includes("Stopped here") && partial.includes("Not reached") && partial.includes("Only the processor was tested"));
+  assert(stabilitySection({ ...cpu, verdict: "pass", ran_secs: 250 }).includes("<b>Processor: stable</b>"));
+  assert.match(stabilitySection({ ...cpu, verdict: "pass", ram_verified_gb: 100, ram_tested_gb: 25 }), /400% coverage of 25 GB/);
   console.log("report.js ok");
 }

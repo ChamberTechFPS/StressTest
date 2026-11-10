@@ -40,13 +40,17 @@
       <div class="duo">
         <div class="card">
           <h2><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Stability test</h2>
-          <p>Loads every core, the memory and the graphics card, and checks every answer. One wrong result, one hardware error or a crash fails the test.</p>
-          <div class="seg" id="lengths" role="radiogroup" aria-label="Test length">
-            <label><input type="radio" name="len" value="10"><strong>Quick · 10 min</strong><span>Catches obvious problems</span></label>
-            <label><input type="radio" name="len" value="30" checked><strong>Standard · 30 min</strong><span>Run this after every tune</span></label>
-            <label><input type="radio" name="len" value="60"><strong>Extended · 1 hour</strong><span>For aggressive overclocks</span></label>
-            <label><input type="radio" name="len" value="480"><strong>Overnight · 8 hours</strong><span>The enthusiast bar</span></label>
+          <p>Runs under load and checks every answer. One wrong result, one hardware error or a crash fails the test.</p>
+          <div class="pills" id="tests" role="radiogroup" aria-label="What to test"></div>
+          <div class="seg" id="profiles" role="radiogroup" aria-label="Profile"></div>
+          <div class="pills" id="lengths" role="radiogroup" aria-label="Test length">
+            <label><input type="radio" name="len" value="10"><span>10 min</span></label>
+            <label><input type="radio" name="len" value="30" checked><span>30 min</span></label>
+            <label><input type="radio" name="len" value="60"><span>1 hour</span></label>
+            <label><input type="radio" name="len" value="180"><span>3 hours</span></label>
+            <label><input type="radio" name="len" value="480"><span>8 hours</span></label>
           </div>
+          <p class="meta" id="length-note"></p>
           <button id="start-stability" class="btn btn-primary btn-lg" type="button">Start stability test</button>
         </div>
 

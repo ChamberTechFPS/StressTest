@@ -28,27 +28,115 @@ pub fn now_unix() -> u64 {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
+    /// One core at a time at its top boost clock.
     Cycle,
+    /// Every core on AVX math.
     Heat,
+    /// Pattern write and read-back over free RAM.
     Mem,
+    /// Half the threads on RAM, half on AVX: heats the DIMMs and loads the memory controller.
+    MemMix,
+    /// Graphics card held at full load.
     Gpu,
+    /// Graphics card stepped through partial loads, where many overclocks and undervolts fail.
+    GpuVar,
+    /// All cores switching on and off (no graphics load).
+    Burst,
+    /// Processor and graphics card together, switching on and off.
     All,
 }
 
-/// Phases and their length in seconds.
-pub fn plan(total: f64, has_gpu: bool) -> Vec<(Kind, &'static str, f64)> {
-    let shares: &[(Kind, &str, f64)] = if has_gpu {
-        &[
-            (Kind::Cycle, "Each core on its own", 0.20),
-            (Kind::Heat, "All cores at full heat", 0.25),
-            (Kind::Mem, "Memory", 0.25),
-            (Kind::Gpu, "Graphics card", 0.15),
-            (Kind::All, "Everything at once", 0.15),
-        ]
-    } else {
-        &[(Kind::Cycle, "Each core on its own", 0.25), (Kind::Heat, "All cores at full heat", 0.40), (Kind::Mem, "Memory", 0.35)]
-    };
-    shares.iter().map(|&(k, name, share)| (k, name, total * share)).collect()
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Cycle => "Each core on its own",
+            Kind::Heat => "All cores at full heat",
+            Kind::Mem => "Memory",
+            Kind::MemMix => "Memory and processor together",
+            Kind::Gpu => "Graphics card at full load",
+            Kind::GpuVar => "Graphics card at changing load",
+            Kind::Burst => "Processor switching on and off",
+            Kind::All => "Everything at once",
+        }
+    }
+
+    fn needs_gpu(self) -> bool {
+        matches!(self, Kind::Gpu | Kind::GpuVar | Kind::All)
+    }
+}
+
+/// A profile is a mix of phases. `mix` shares add up to 1.
+///
+/// Why these mixes (from how the community validates each kind of tune):
+/// - Curve Optimizer / undervolts fail on a single core at top boost and light load, not under
+///   all-core load, so that profile spends most of its time one core at a time.
+/// - All-core overclocks fail on voltage and heat, so that profile is mostly sustained AVX.
+/// - Memory tunes are judged by coverage (how many times all tested RAM was verified), and the
+///   memory controller only shows faults with the CPU loaded too.
+/// - Graphics overclocks artifact at full load and heat; undervolts crash at 40-60% load and on
+///   load changes, which a flat full-load test never visits.
+pub struct Profile {
+    /// "full", "cpu", "memory" or "gpu"
+    pub test: &'static str,
+    pub id: &'static str,
+    pub name: &'static str,
+    pub blurb: &'static str,
+    pub mix: &'static [(Kind, f64)],
+}
+
+use Kind::*;
+#[rustfmt::skip]
+pub const PROFILES: &[Profile] = &[
+    Profile { test: "full", id: "balanced", name: "Balanced", blurb: "Any tune, or when you are not sure what was changed",
+        mix: &[(Cycle, 0.18), (Heat, 0.20), (Mem, 0.20), (MemMix, 0.05), (Gpu, 0.10), (GpuVar, 0.12), (All, 0.15)] },
+    Profile { test: "full", id: "per-core", name: "Ryzen PBO / Curve Optimizer", blurb: "Per-core undervolts: most time on single cores at top boost",
+        mix: &[(Cycle, 0.40), (Heat, 0.12), (Mem, 0.13), (MemMix, 0.05), (Gpu, 0.08), (GpuVar, 0.10), (All, 0.12)] },
+    Profile { test: "full", id: "all-core", name: "All-core overclock", blurb: "Intel or AMD manual overclock: mostly sustained AVX heat",
+        mix: &[(Cycle, 0.12), (Heat, 0.38), (Mem, 0.12), (MemMix, 0.08), (Gpu, 0.08), (GpuVar, 0.07), (All, 0.15)] },
+    Profile { test: "full", id: "memory", name: "Memory tune", blurb: "XMP, EXPO or manual timings: mostly memory coverage",
+        mix: &[(Cycle, 0.08), (Heat, 0.10), (Mem, 0.42), (MemMix, 0.20), (Gpu, 0.05), (GpuVar, 0.05), (All, 0.10)] },
+    Profile { test: "full", id: "graphics", name: "Graphics card tune", blurb: "GPU overclock or undervolt: mostly graphics, full and changing load",
+        mix: &[(Cycle, 0.08), (Heat, 0.10), (Mem, 0.10), (Gpu, 0.25), (GpuVar, 0.32), (All, 0.15)] },
+
+    Profile { test: "cpu", id: "balanced", name: "Balanced", blurb: "Single cores, all cores and load changes",
+        mix: &[(Cycle, 0.45), (Heat, 0.40), (Burst, 0.15)] },
+    Profile { test: "cpu", id: "per-core", name: "Ryzen PBO / Curve Optimizer", blurb: "Per-core undervolts: single cores at top boost",
+        mix: &[(Cycle, 0.70), (Heat, 0.15), (Burst, 0.15)] },
+    Profile { test: "cpu", id: "all-core", name: "All-core overclock", blurb: "Voltage and cooling under sustained AVX",
+        mix: &[(Cycle, 0.20), (Heat, 0.60), (Burst, 0.20)] },
+
+    Profile { test: "memory", id: "balanced", name: "Memory", blurb: "Pattern coverage, then memory with the processor loaded",
+        mix: &[(Mem, 0.70), (MemMix, 0.30)] },
+
+    Profile { test: "gpu", id: "balanced", name: "Balanced", blurb: "Full load and changing load",
+        mix: &[(Gpu, 0.45), (GpuVar, 0.55)] },
+    Profile { test: "gpu", id: "overclock", name: "Overclock", blurb: "Artifacts show at full load and heat",
+        mix: &[(Gpu, 0.65), (GpuVar, 0.35)] },
+    Profile { test: "gpu", id: "undervolt", name: "Undervolt", blurb: "Crashes show at partial load and on load changes",
+        mix: &[(Gpu, 0.25), (GpuVar, 0.75)] },
+];
+
+pub const TESTS: &[(&str, &str)] = &[("full", "Full system"), ("cpu", "Processor"), ("memory", "Memory"), ("gpu", "Graphics card")];
+
+pub fn profile(test: &str, id: &str) -> Result<&'static Profile, String> {
+    PROFILES.iter().find(|p| p.test == test && p.id == id).ok_or_else(|| "Unknown test profile.".to_string())
+}
+
+/// Phases and their length in seconds. Long runs repeat the mix in ~30 minute rounds, so every
+/// phase is visited cold and heat-soaked instead of once.
+pub fn plan(total: f64, profile: &Profile, has_gpu: bool) -> Result<Vec<(Kind, f64)>, String> {
+    let mix: Vec<(Kind, f64)> = profile
+        .mix
+        .iter()
+        .filter(|(k, _)| has_gpu || !matches!(k, Kind::Gpu | Kind::GpuVar))
+        .map(|&(k, share)| (if k == Kind::All && !has_gpu { Kind::Burst } else { k }, share))
+        .collect();
+    let sum: f64 = mix.iter().map(|m| m.1).sum();
+    if sum <= 0.0 {
+        return Err("This PC has no graphics card this test can use.".into());
+    }
+    let rounds = (total / 1800.0).round().max(1.0) as usize;
+    Ok((0..rounds).flat_map(|_| mix.iter().map(move |&(k, share)| (k, total * share / sum / rounds as f64))).collect())
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -124,11 +212,20 @@ pub struct StabilityResult {
     pub stats: Stats,
     pub samples: Vec<Sample>,
     pub phases: Vec<PhaseLog>,
+    /// Every phase the profile planned, in order, so the report can say what was not reached.
+    pub planned: Vec<String>,
+    /// Which test and profile ran, as shown to the user.
+    pub test: String,
+    pub test_name: String,
+    pub profile: String,
+    pub profile_name: String,
     pub threads: usize,
     pub simd: String,
     /// Verified result checks the CPU got right.
     pub cpu_checks: u64,
     pub ram_verified_gb: f64,
+    /// RAM the memory phases claimed. verified / tested = coverage.
+    pub ram_tested_gb: f64,
     pub gpu_frames: u64,
     pub gpu_checks: u64,
     pub gpu_name: Option<String>,
@@ -177,27 +274,50 @@ struct Marker {
     client: String,
 }
 
-pub fn stability(ctx: &Ctx, secs: f64) -> StabilityResult {
+/// Partial loads the "changing load" phase steps through, 6 s each.
+const GPU_DUTY: [u32; 8] = [40, 60, 80, 100, 50, 70, 30, 100];
+
+pub fn stability(ctx: &Ctx, secs: f64, profile: &Profile) -> Result<StabilityResult, String> {
     let start_unix = now_unix();
     let t0 = Instant::now();
     let stress = Stress::start();
     let n = stress.workers.len();
-    let mut res = StabilityResult { planned_secs: secs, threads: n, simd: stress::simd_level().into(), ..Default::default() };
+    let mut res = StabilityResult {
+        planned_secs: secs,
+        threads: n,
+        simd: stress::simd_level().into(),
+        test: profile.test.into(),
+        test_name: TESTS.iter().find(|t| t.0 == profile.test).map_or("", |t| t.1).into(),
+        profile: profile.id.into(),
+        profile_name: profile.name.into(),
+        ..Default::default()
+    };
 
-    let gpu = match GpuStress::start(stress.clone()) {
-        Ok((g, name, software)) => {
-            res.gpu_name = Some(name);
-            if software && !ctx.allow_software_gpu {
-                g.stop();
-                res.gpu_note = Some("No graphics driver is active, so the graphics card was not tested.".into());
-                None
-            } else {
-                Some(g)
+    let wants_gpu = profile.mix.iter().any(|m| m.0.needs_gpu());
+    let gpu = match wants_gpu.then(|| GpuStress::start(stress.clone())) {
+        None => None,
+        Some(started) => match started {
+            Ok((g, name, software)) => {
+                res.gpu_name = Some(name);
+                if software && !ctx.allow_software_gpu {
+                    g.stop();
+                    res.gpu_note = Some("No graphics driver is active, so the graphics card was not tested.".into());
+                    None
+                } else {
+                    Some(g)
+                }
             }
-        }
+            Err(e) => {
+                res.gpu_note = Some(format!("Graphics card not tested: {e}"));
+                None
+            }
+        },
+    };
+    let phases = match plan(secs, profile, gpu.is_some()) {
+        Ok(p) => p,
         Err(e) => {
-            res.gpu_note = Some(format!("Graphics card not tested: {e}"));
-            None
+            stress.stop();
+            return Err(e);
         }
     };
 
@@ -207,44 +327,65 @@ pub fn stability(ctx: &Ctx, secs: f64) -> StabilityResult {
         sys.available_memory()
     });
     stress.mem_words.store((free as f64 * RAM_SHARE / 8.0 / n as f64) as u64, Relaxed);
+    for (kind, _) in &phases {
+        if !res.planned.iter().any(|n| n == kind.name()) {
+            res.planned.push(kind.name().into());
+        }
+    }
+    if phases.iter().any(|p| matches!(p.0, Kind::Mem | Kind::MemMix)) {
+        res.ram_tested_gb = free as f64 * RAM_SHARE / 1e9;
+    }
 
     let every = (secs / 1200.0).ceil().max(1.0) as u64; // keep at most ~1200 chart samples
     let (mut ticks, mut hot_streak, mut injected) = (0u64, 0u32, false);
     let mut stopped = false;
 
-    'run: for (kind, name, dur) in plan(secs, gpu.is_some()) {
+    'run: for (kind, dur) in phases {
+        let name = kind.name();
         let p0 = Instant::now();
         res.phases.push(PhaseLog { name: name.into(), start: t0.elapsed().as_secs_f64(), secs: dur });
         if let Some(g) = &gpu {
-            g.active.store(matches!(kind, Kind::Gpu | Kind::All), Relaxed);
+            g.duty.store(100, Relaxed);
+            g.active.store(kind.needs_gpu(), Relaxed);
         }
         match kind {
-            Kind::Heat | Kind::All => stress.set_all(HEAT),
+            Kind::Heat | Kind::All | Kind::Burst => stress.set_all(HEAT),
             Kind::Mem => stress.set_all(MEM),
-            Kind::Gpu => stress.set_all(IDLE),
+            Kind::MemMix => stress.workers.iter().enumerate().for_each(|(i, w)| w.mode.store(if i % 2 == 0 { MEM } else { HEAT }, Relaxed)),
+            Kind::Gpu | Kind::GpuVar => stress.set_all(IDLE),
             Kind::Cycle => {}
         }
         let dwell = (dur / n as f64).max(2.0);
-        let mut last_slot = usize::MAX;
+        let mut last_slot = (usize::MAX, false);
 
         while p0.elapsed().as_secs_f64() < dur {
             std::thread::sleep(Duration::from_millis(100));
             let pe = p0.elapsed().as_secs_f64();
             match kind {
                 // One core at a time so it boosts to its top clock; integer first, then AVX.
+                // Each visit ends with a short idle: undervolted cores also fail on the way down.
                 Kind::Cycle => {
                     let slot = (pe / dwell) as usize;
-                    if slot != last_slot {
-                        last_slot = slot;
-                        stress.set_only(slot % n, if (slot / n) % 2 == 0 { INT } else { HEAT });
+                    let on = (pe % dwell) / dwell < 0.85;
+                    if (slot, on) != last_slot {
+                        last_slot = (slot, on);
+                        match on {
+                            true => stress.set_only(slot % n, if (slot / n) % 2 == 0 { INT } else { HEAT }),
+                            false => stress.set_all(IDLE),
+                        }
                     }
                 }
                 // 10 s on, 2 s off: sudden load changes are their own kind of stress.
-                Kind::All => {
+                Kind::All | Kind::Burst => {
                     let on = pe % 12.0 < 10.0;
                     stress.set_all(if on { HEAT } else { IDLE });
-                    if let Some(g) = &gpu {
+                    if let (Some(g), Kind::All) = (&gpu, kind) {
                         g.active.store(on, Relaxed);
+                    }
+                }
+                Kind::GpuVar => {
+                    if let Some(g) = &gpu {
+                        g.duty.store(GPU_DUTY[(pe / 6.0) as usize % GPU_DUTY.len()], Relaxed);
                     }
                 }
                 _ => {}
@@ -326,7 +467,7 @@ pub fn stability(ctx: &Ctx, secs: f64) -> StabilityResult {
         let _ = std::fs::remove_file(path);
     }
     judge(&mut res, stopped);
-    res
+    Ok(res)
 }
 
 /// Sets the verdict and the notes that go on the report.
@@ -481,28 +622,59 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// Stability runs claim most of free RAM and every core; two at once starve each other.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
     fn ctx<'a>(sensors: &'a Sensors, live: &'a Mutex<Live>, stop: &'a AtomicBool, inject_at: Option<f64>) -> Ctx<'a> {
         Ctx { sensors, live, stop, marker: None, client: "", inject_at, allow_software_gpu: true }
     }
 
     #[test]
-    fn plan_adds_up() {
-        for gpu in [true, false] {
-            let total: f64 = plan(600.0, gpu).iter().map(|p| p.2).sum();
-            assert!((total - 600.0).abs() < 1e-9);
+    fn every_profile_plans_the_full_length() {
+        for p in PROFILES {
+            let share: f64 = p.mix.iter().map(|m| m.1).sum();
+            assert!((share - 1.0).abs() < 1e-9, "{} / {} shares add up to {share}", p.test, p.id);
+            assert!(TESTS.iter().any(|t| t.0 == p.test));
+            for (gpu, total) in [(true, 600.0), (false, 600.0), (true, 8.0 * 3600.0)] {
+                match plan(total, p, gpu) {
+                    Ok(phases) => {
+                        assert!((phases.iter().map(|x| x.1).sum::<f64>() - total).abs() < 1e-6);
+                        assert!(gpu || !phases.iter().any(|x| x.0.needs_gpu()));
+                    }
+                    Err(_) => assert!(p.test == "gpu" && !gpu, "only a GPU test without a GPU may refuse"),
+                }
+            }
         }
+        // 8 hours = 16 rounds of the mix, not one long pass
+        assert_eq!(plan(8.0 * 3600.0, profile("cpu", "balanced").unwrap(), true).unwrap().len(), 16 * 3);
+        assert!(profile("cpu", "nope").is_err());
+    }
+
+    #[test]
+    fn single_part_tests_only_touch_their_part() {
+        let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let sensors = Sensors::start(Path::new("/nonexistent"));
+        let (live, stop) = (Mutex::new(Live::default()), AtomicBool::new(false));
+        let cpu = stability(&ctx(&sensors, &live, &stop, None), 4.0, profile("cpu", "per-core").unwrap()).unwrap();
+        assert_eq!((cpu.verdict.as_str(), cpu.gpu_frames, cpu.ram_tested_gb), ("pass", 0, 0.0));
+        assert!(cpu.cpu_checks > 0 && cpu.gpu_name.is_none());
+        let mem = stability(&ctx(&sensors, &live, &stop, None), 4.0, profile("memory", "balanced").unwrap()).unwrap();
+        assert_eq!((mem.verdict.as_str(), mem.gpu_frames), ("pass", 0));
+        assert!(mem.ram_verified_gb > 0.0 && mem.ram_tested_gb > 0.0);
     }
 
     #[test]
     fn clean_run_passes_and_injected_fault_fails() {
+        let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let sensors = Sensors::start(Path::new("/nonexistent"));
         let (live, stop) = (Mutex::new(Live::default()), AtomicBool::new(false));
-        let ok = stability(&ctx(&sensors, &live, &stop, None), 10.0);
+        let full = profile("full", "balanced").unwrap();
+        let ok = stability(&ctx(&sensors, &live, &stop, None), 10.0, full).unwrap();
         assert_eq!(ok.verdict, "pass", "{:?}", ok.faults);
         assert!(ok.cpu_checks > 0 && ok.ram_verified_gb > 0.0);
         assert!(ok.ran_secs >= 10.0 && ok.phases.len() >= 3);
 
-        let bad = stability(&ctx(&sensors, &live, &stop, Some(1.0)), 10.0);
+        let bad = stability(&ctx(&sensors, &live, &stop, Some(1.0)), 10.0, full).unwrap();
         assert_eq!(bad.verdict, "fail");
         assert_eq!(bad.faults.len(), 1);
         assert!(bad.ran_secs < 9.0, "a fault should end the test early");

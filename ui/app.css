@@ -222,3 +222,18 @@ main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px; }
   width: 16px; height: 16px; flex-shrink: 0;
   fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
 }
+
+/* Pills: one-line radio choices (what to test, how long) */
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.pills label { cursor: pointer; }
+.pills input { position: absolute; opacity: 0; pointer-events: none; }
+.pills span {
+  display: block; padding: 7px 12px;
+  border: 1px solid var(--line); border-radius: var(--r-ctl);
+  background: var(--bg); font-size: 13px; font-weight: 600; color: var(--text-2);
+  transition: border-color var(--ease), background var(--ease), color var(--ease);
+}
+.pills label:hover span { background: var(--card-hover); }
+.pills input:checked + span { border-color: var(--violet); background: var(--violet-tint); color: var(--text); }
+.pills input:focus-visible + span { outline: 2px solid var(--violet); outline-offset: 2px; }
+.seg:empty { display: none; }

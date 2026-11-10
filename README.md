@@ -14,22 +14,63 @@ client can read:
 1. Type the client's name.
 2. **Benchmark → Before the tune.** About 90 seconds.
 3. Do the tune.
-4. **Stability test → Standard (30 min).** Use Extended or Overnight for aggressive overclocks.
+4. **Stability test → Full system**, the profile that matches the tune, 30 minutes or longer.
 5. **Benchmark → After the tune.**
 6. **Open client report → Save report.** One `.html` file that opens in any browser, or print it
    to PDF.
 
 If the PC crashes or reboots mid-test, the next launch records that run as a failed result.
 
-## What the stability test does
+## Tests and profiles
 
-| Phase | Share of the run | What it catches |
+Pick **what to test**, then a **profile** that matches what was tuned, then **how long**.
+
+| Test | Profiles | Use it when |
 |---|---|---|
-| Each core on its own | 20% | One core at a time at its top boost clock: Curve Optimizer / per-core undervolts set too far |
-| All cores at full heat | 25% | AVX2 or AVX-512 math on every thread: Vcore, load-line and cooling problems |
-| Memory | 25% | 80% of free RAM filled with a pattern and read back, then the inverse: unstable RAM timings |
-| Graphics card | 15% | Full shading load, one frame per loop compared pixel for pixel: artifacts, driver crashes |
-| Everything at once | 15% | CPU and GPU together, 10 s on / 2 s off: power delivery and transient problems |
+| Full system | Balanced, Ryzen PBO / Curve Optimizer, All-core overclock, Memory tune, Graphics card tune | Final sign-off. The profile shifts time toward the part that was tuned |
+| Processor | Balanced, Ryzen PBO / Curve Optimizer, All-core overclock | Dialling in a CPU tune without waiting on RAM and GPU phases |
+| Memory | Memory | Dialling in XMP, EXPO or manual timings |
+| Graphics card | Balanced, Overclock, Undervolt | Dialling in a GPU tune |
+
+A single-part test only speaks for that part. Its report says "Processor: stable", not "Stable".
+
+**Why the profiles differ** (from how the overclocking community validates each kind of tune):
+
+- **Curve Optimizer and undervolts** fail on one core at top boost and light load, not under
+  all-core load. That profile spends most of its time on single cores, each visit ending in a
+  short idle.
+- **All-core overclocks** fail on voltage and heat. That profile is mostly sustained AVX.
+- **Memory tunes** are judged by coverage: how many times all tested RAM was written and read
+  back. The report shows it as a percentage. Reviewers use about 2,000% as a pass bar and
+  enthusiasts 4,000% or more, which takes hours, so use the 3 or 8 hour length for manual timings.
+- **Graphics overclocks** artifact at full load and heat. **Undervolts** crash at 40-60% load and
+  on load changes, which a flat full-load test never visits, so that profile steps the load.
+
+**How long**
+
+| Length | What it is good for |
+|---|---|
+| 10 min | Quick check. Obvious problems only |
+| 30 min | Standard. A mild tune: XMP or EXPO, PBO, a small undervolt |
+| 1 hour | Extended. A manual overclock or Curve Optimizer |
+| 3 hours | Deep. Manual memory timings, aggressive per-core undervolts |
+| 8 hours | Overnight. The enthusiast bar |
+
+Runs longer than 45 minutes repeat the profile in rounds of about 30 minutes, so every phase is
+visited cold and heat-soaked.
+
+## The phases
+
+| Phase | What it catches |
+|---|---|
+| Each core on its own | One core at a time at its top boost clock, integer then AVX, with an idle gap: per-core undervolts set too far |
+| All cores at full heat | AVX2 or AVX-512 math on every thread: Vcore, load-line and cooling problems |
+| Processor switching on and off | All cores, 10 s on / 2 s off: voltage dips on load changes |
+| Memory | 80% of free RAM filled with a pattern and read back, then the inverse: unstable RAM timings |
+| Memory and processor together | Half the threads on RAM, half on AVX: memory controller and hot-DIMM faults |
+| Graphics card at full load | Full shading load, one frame per loop compared pixel for pixel: artifacts, overheating |
+| Graphics card at changing load | Load stepped between 30% and 100% every 6 s: undervolts that crash at partial load |
+| Everything at once | CPU and GPU together, 10 s on / 2 s off: power delivery problems |
 
 The whole time, it watches the Windows System log for WHEA hardware errors, and reads
 temperatures, clocks, power and voltage once a second.
@@ -99,7 +140,7 @@ sample data (`mock.js`).
 | What | Where |
 |---|---|
 | Temperature warn / stop limits | `src-tauri/src/run.rs` (top) |
-| Phase mix | `plan()` in `run.rs` |
+| Profiles and their phase mix | `PROFILES` in `run.rs` |
 | Share of free RAM tested | `RAM_SHARE` in `run.rs` |
 | Score reference values | `src-tauri/src/bench.rs` (top). Changing them breaks comparison with old reports |
 | "No real change" margin | `MARGIN_PCT` in `ui/report.js` |

@@ -392,6 +392,8 @@ pub struct GpuStress {
     pub frames: AtomicU64,
     pub checks: AtomicU64,
     pub fps: AtomicU32,
+    /// Percent of full load, 10-100. Below 100 the card rests between frames.
+    pub duty: AtomicU32,
     stop: AtomicBool,
 }
 
@@ -409,6 +411,7 @@ impl GpuStress {
             frames: AtomicU64::new(0),
             checks: AtomicU64::new(0),
             fps: AtomicU32::new(0),
+            duty: AtomicU32::new(100),
             stop: AtomicBool::new(false),
         });
         let me2 = me.clone();
@@ -423,6 +426,7 @@ impl GpuStress {
                     continue;
                 }
                 let check = i % LOOP == 0;
+                let began = Instant::now();
                 match gpu.frame(i % LOOP, STRESS_LOAD, &inst, check) {
                     Ok(Some(digest)) => {
                         me2.checks.fetch_add(1, Relaxed);
@@ -435,6 +439,10 @@ impl GpuStress {
                         stress.fault("Graphics card", format!("Rendering failed: {e}"));
                         return;
                     }
+                }
+                let duty = me2.duty.load(Relaxed).clamp(10, 100);
+                if duty < 100 {
+                    std::thread::sleep(began.elapsed().mul_f64((100 - duty) as f64 / duty as f64));
                 }
                 i = i.wrapping_add(1);
                 since += 1;

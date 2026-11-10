@@ -62,7 +62,8 @@ fn launch(app: &App, kind: &str, job: impl FnOnce(&Sensors, &Mutex<Live>, &Atomi
 }
 
 #[tauri::command]
-fn start_stability(app: State<'_, App>, minutes: f64, client: String) -> Result<(), String> {
+fn start_stability(app: State<'_, App>, minutes: f64, client: String, test: String, profile: String) -> Result<(), String> {
+    let profile = run::profile(&test, &profile)?;
     if !(1.0..=24.0 * 60.0).contains(&minutes) {
         return Err("Pick a length between 1 minute and 24 hours.".into());
     }
@@ -70,7 +71,7 @@ fn start_stability(app: State<'_, App>, minutes: f64, client: String) -> Result<
         let marker = store.marker();
         std::fs::create_dir_all(&store.0).map_err(|e| e.to_string())?;
         let ctx = Ctx { sensors, live, stop, marker: Some(&marker), client: &client, inject_at: None, allow_software_gpu: false };
-        let res = run::stability(&ctx, minutes * 60.0);
+        let res = run::stability(&ctx, minutes * 60.0, profile)?;
         let mut rec = new_record("stability", String::new(), client.clone(), sensors, res.gpu_name.clone());
         rec.stability = Some(res);
         Ok(rec)
@@ -119,6 +120,8 @@ fn overview(app: State<'_, App>) -> serde_json::Value {
     serde_json::json!({
         "system": run::system_info(app.sensors.read().as_ref(), None),
         "records": app.store.list(),
+        "tests": run::TESTS.iter().map(|t| serde_json::json!({ "id": t.0, "name": t.1 })).collect::<Vec<_>>(),
+        "profiles": run::PROFILES.iter().map(|p| serde_json::json!({ "test": p.test, "id": p.id, "name": p.name, "blurb": p.blurb })).collect::<Vec<_>>(),
         "recovered": app.recovered.lock().unwrap().take().map(|r| r.id),
         "version": env!("CARGO_PKG_VERSION"),
         "is_windows": cfg!(windows),
@@ -154,13 +157,32 @@ fn selftest(out: Option<String>) -> i32 {
     let (live, stop) = (Mutex::new(Live::default()), AtomicBool::new(false));
     let ctx = |inject_at| Ctx { sensors: &sensors, live: &live, stop: &stop, marker: None, client: "", inject_at, allow_software_gpu: true };
     let t = std::time::Instant::now();
-    let clean = run::stability(&ctx(None), 40.0);
+    let full = run::profile("full", "balanced").expect("built-in profile");
+    let clean = run::stability(&ctx(None), 40.0, full).unwrap_or_default();
     let t_clean = t.elapsed().as_secs_f64();
-    let faulty = run::stability(&ctx(Some(3.0)), 20.0);
+    let faulty = run::stability(&ctx(Some(3.0)), 20.0, full).unwrap_or_default();
     let t_faulty = t.elapsed().as_secs_f64() - t_clean;
+    // Every other profile gets a short run: it must start, do its own kind of work, and pass.
+    let others: Vec<serde_json::Value> = run::PROFILES
+        .iter()
+        .filter(|p| !(p.test == "full" && p.id == "balanced"))
+        .map(|p| {
+            let r = run::stability(&ctx(None), 8.0, p);
+            serde_json::json!({
+                "profile": format!("{}/{}", p.test, p.id),
+                "verdict": r.as_ref().map_or_else(|e| e.clone(), |r| r.verdict.clone()),
+                "phases": r.as_ref().map_or(0, |r| r.phases.len()),
+                "cpu_checks": r.as_ref().map_or(0, |r| r.cpu_checks),
+                "ram_verified_gb": r.as_ref().map_or(0.0, |r| r.ram_verified_gb),
+                "gpu_frames": r.as_ref().map_or(0, |r| r.gpu_frames),
+            })
+        })
+        .collect();
+    let others_ok = others.iter().all(|o| o["verdict"] == "pass");
+    let t_bench0 = t.elapsed().as_secs_f64();
     let bench = bench::run(BenchCfg::SMOKE, &|_, _| {}, &stop);
-    let t_bench = t.elapsed().as_secs_f64() - t_clean - t_faulty;
-    let ok = clean.verdict == "pass" && faulty.verdict == "fail" && bench.as_ref().is_ok_and(|b| b.overall > 0);
+    let t_bench = t.elapsed().as_secs_f64() - t_bench0;
+    let ok = others_ok && clean.verdict == "pass" && faulty.verdict == "fail" && bench.as_ref().is_ok_and(|b| b.overall > 0);
     let report = serde_json::json!({
         "ok": ok,
         "wall_secs": { "clean": t_clean, "faulty": t_faulty, "bench": t_bench },
@@ -168,6 +190,7 @@ fn selftest(out: Option<String>) -> i32 {
         "reading": sensors.read(),
         "events_last_day": events::since(run::now_unix().saturating_sub(86_400)).len(),
         "clean": run::StabilityResult { samples: clean.samples.iter().take(3).cloned().collect(), ..clean },
+        "profiles": others,
         "faulty": { "verdict": faulty.verdict, "faults": faulty.faults, "ran_secs": faulty.ran_secs },
         "bench": bench.map(|b| bench::BenchResult { frame_ms: vec![], ..b }).map_err(|e| e),
     });

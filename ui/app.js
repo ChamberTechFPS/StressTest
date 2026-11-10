@@ -5,6 +5,16 @@ const $ = (id) => document.getElementById(id);
 
 let records = [];
 let system = {};
+let catalog = { tests: [], profiles: [] };
+
+// How sure each length makes you, from how the overclocking community validates tunes.
+const LENGTHS = {
+  10: "Quick check. Catches obvious problems only.",
+  30: "Standard. Enough after a mild tune: XMP or EXPO, PBO, a small undervolt.",
+  60: "Extended. For a manual overclock or Curve Optimizer.",
+  180: "Deep. For manual memory timings or aggressive per-core undervolts. These faults can take hours to show.",
+  480: "Overnight. The enthusiast bar. Every phase repeats in 30-minute rounds.",
+};
 let live = {};
 let runSamples = []; // live chart points for the run on screen
 let shown = null; // { parts, title } of the open report
@@ -55,7 +65,8 @@ function renderHome() {
     const row = document.createElement("div");
     row.className = "row";
     const [cls, text] = r.stability ? VERDICT_BADGE[r.stability.verdict] ?? ["", r.stability.verdict] : ["violet", `${fmtInt(r.bench.overall)} pts`];
-    const what = r.stability ? `Stability test · ${fmtDur(r.stability.ran_secs)}` : `Benchmark${r.label ? ` · ${r.label}` : ""}`;
+    const st = r.stability;
+    const what = st ? [`${st.test_name || "Stability"} test`, st.test === "full" && st.profile === "balanced" ? "" : st.profile_name, fmtDur(st.ran_secs)].filter(Boolean).join(" · ") : `Benchmark${r.label ? ` · ${r.label}` : ""}`;
     row.innerHTML = `<span class="badge ${cls}">${esc(text)}</span><div class="row-info"><strong>${esc(what)}</strong><div class="meta">${esc(fmtDate(r.time))}${r.client ? ` · ${esc(r.client)}` : ""}</div></div>`;
     const view = document.createElement("button");
     view.className = "btn";
@@ -85,9 +96,33 @@ function renderHome() {
   $("open-report").hidden = !(parts.stability || (parts.before && parts.after));
 }
 
+/** Radio choices built from the engine's catalog, so the UI never lists a test the engine lacks. */
+function radios(box, name, items, render, checked) {
+  box.textContent = "";
+  for (const it of items) {
+    const label = document.createElement("label");
+    label.innerHTML = `<input type="radio" name="${name}" value="${esc(it.id)}"${it.id === checked ? " checked" : ""}>${render(it)}`;
+    box.append(label);
+  }
+}
+
+function renderProfiles() {
+  const list = catalog.profiles.filter((p) => p.test === picked("test"));
+  // One profile means there is nothing to choose.
+  radios($("profiles"), "profile", list.length > 1 ? list : [], (p) => `<strong>${esc(p.name)}</strong><span>${esc(p.blurb)}</span>`, list[0]?.id);
+}
+
+const pickedProfile = () => document.querySelector('input[name="profile"]:checked')?.value ?? catalog.profiles.find((p) => p.test === picked("test")).id;
+
 async function refresh() {
   const o = await invoke("overview");
   ({ records, system } = o);
+  if (!catalog.tests.length) {
+    catalog = { tests: o.tests, profiles: o.profiles };
+    radios($("tests"), "test", catalog.tests, (t) => `<span>${esc(t.name)}</span>`, "full");
+    $("tests").onchange = renderProfiles;
+    renderProfiles();
+  }
   $("version").textContent = o.version;
   renderHome();
   return o;
@@ -124,7 +159,7 @@ function tile(value, label, cls = "") {
 function renderRunning() {
   const r = live.reading ?? {};
   const stability = live.kind === "stability";
-  $("run-kind").textContent = stability ? `Stability test · ${fmtDur(live.total)}` : "Benchmark";
+  $("run-kind").textContent = stability ? `${runTitle} · ${fmtDur(live.total)}` : "Benchmark";
   $("run-phase").textContent = live.phase || "Starting";
   $("run-bar").style.width = `${Math.min((live.elapsed / (live.total || 1)) * 100, 100)}%`;
   $("run-time").textContent = stability ? `${fmtDur(Math.max(live.total - live.elapsed, 0))} left` : "About 90 seconds in total";
@@ -194,7 +229,14 @@ const picked = (name) => document.querySelector(`input[name="${name}"]:checked`)
 
 $("client").value = localStorage.getItem("client") ?? "";
 $("client").oninput = () => localStorage.setItem("client", $("client").value);
-$("start-stability").onclick = () => start("start_stability", { minutes: Number(picked("len")), client: $("client").value.trim() });
+let runTitle = "Stability test";
+$("start-stability").onclick = () => {
+  runTitle = `${catalog.tests.find((t) => t.id === picked("test")).name} test`;
+  start("start_stability", { minutes: Number(picked("len")), client: $("client").value.trim(), test: picked("test"), profile: pickedProfile() });
+};
+const lengthNote = () => ($("length-note").textContent = LENGTHS[picked("len")]);
+$("lengths").onchange = lengthNote;
+lengthNote();
 $("start-benchmark").onclick = () => start("start_benchmark", { label: picked("label"), client: $("client").value.trim() });
 $("stop").onclick = () => invoke("stop");
 $("open-report").onclick = () => openReport(clientParts());
