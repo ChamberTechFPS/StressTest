@@ -34,6 +34,23 @@ pub struct Reading {
     pub error: Option<String>,
 }
 
+impl Reading {
+    /// A sensor that reads 0 or below is a sensor that isn't working (no driver, virtual
+    /// machine). Showing "0°C" on a client report would be wrong, so those become "unknown".
+    pub fn cleaned(mut self) -> Reading {
+        let fields = [
+            &mut self.cpu_temp, &mut self.cpu_clock, &mut self.cpu_clock_max, &mut self.cpu_power, &mut self.cpu_vcore,
+            &mut self.gpu_temp, &mut self.gpu_hot, &mut self.gpu_clock, &mut self.gpu_power,
+        ];
+        for f in fields {
+            if f.is_some_and(|v| v <= 0.0) {
+                *f = None;
+            }
+        }
+        self
+    }
+}
+
 pub struct Sensors {
     latest: Arc<Mutex<Option<(Instant, Reading)>>>,
     child: Mutex<Option<Child>>,
@@ -56,7 +73,7 @@ impl Sensors {
             std::thread::spawn(move || {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
                     if let Ok(r) = serde_json::from_str::<Reading>(&line) {
-                        *latest.lock().unwrap() = Some((Instant::now(), r));
+                        *latest.lock().unwrap() = Some((Instant::now(), r.cleaned()));
                     }
                 }
             });
@@ -90,5 +107,9 @@ mod tests {
         let r: Reading = serde_json::from_str(line).unwrap();
         assert_eq!((r.cpu_temp, r.cpu_clock, r.gpu_temp), (None, Some(4875.5), Some(61.0)));
         assert!(r.clock_estimated && !r.pawnio);
+        // what a PC without the driver actually sent in CI: zeros, which must not reach a report
+        let zeros: Reading = serde_json::from_str(r#"{"cpu_temp":0,"cpu_clock":0,"cpu_power":0,"cpu_load":0,"gpu_temp":55}"#).unwrap();
+        let z = zeros.cleaned();
+        assert_eq!((z.cpu_temp, z.cpu_clock, z.cpu_power, z.cpu_load, z.gpu_temp), (None, None, None, Some(0.0), Some(55.0)));
     }
 }

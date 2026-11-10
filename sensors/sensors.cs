@@ -166,6 +166,8 @@ static class Program
                                 if (!s.Value.HasValue) continue;
                                 string st = s.SensorType.ToString(), n = s.Name;
                                 float v = s.Value.Value;
+                                // Without the PawnIO driver these sensors exist but read 0. That is "unknown", not zero.
+                                if (v <= 0 && st != "Load") continue;
                                 if (st == "Temperature" && n.IndexOf("Distance", StringComparison.OrdinalIgnoreCase) < 0)
                                 {
                                     cpuTempAny = Max(cpuTempAny, v);
