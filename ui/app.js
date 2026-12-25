@@ -38,7 +38,7 @@ function show(view) {
 
 // ---------- home ----------
 
-const VERDICT_BADGE = { pass: ["ok", "Stable"], fail: ["bad", "Not stable"], crashed: ["bad", "Crashed"], stopped: ["warn", "Stopped early"] };
+const VERDICT_BADGE = { pass: ["ok", "Stable"], fail: ["bad", "Not stable"], crashed: ["bad", "Crashed"], stopped: ["warn", "Stopped early"], incomplete: ["warn", "Memory not tested"] };
 
 /** Newest record matching `test`. Records arrive newest first. */
 const newest = (test) => records.find(test);

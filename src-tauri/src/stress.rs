@@ -203,6 +203,34 @@ pub fn mem_pass(buf: &mut [u64], seed: u64, go: &dyn Fn() -> bool, verified: &At
     None
 }
 
+/// Smallest buffer worth testing per worker, in words (512 KB).
+const MEM_MIN: usize = 1 << 16;
+
+/// `words` zeroed words, or None if Windows can't commit them. The OS hands out zeroed pages, so
+/// nothing is written here: the first `mem_fill` touches every page, and it can be interrupted.
+/// (`vec![0; n]` does the same but aborts the app on failure.)
+fn zeroed(words: usize) -> Option<Vec<u64>> {
+    let layout = std::alloc::Layout::array::<u64>(words).ok().filter(|l| l.size() > 0)?;
+    // SAFETY: the layout is not zero-sized. A non-null result holds `words` u64s, all zero (a valid
+    // u64), from the global allocator with exactly the layout Vec uses for this capacity.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout).cast::<u64>();
+        (!p.is_null()).then(|| Vec::from_raw_parts(p, words, words))
+    }
+}
+
+/// Halves `words` until `alloc` succeeds; another program may have taken RAM since we measured.
+/// None if not even `MEM_MIN` words fit.
+fn fit(mut words: usize, alloc: impl Fn(usize) -> Option<Vec<u64>>) -> Option<Vec<u64>> {
+    loop {
+        words = words.max(MEM_MIN);
+        match alloc(words) {
+            None if words > MEM_MIN => words /= 2,
+            got => return got,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Fault {
     pub secs: u64,
@@ -222,6 +250,8 @@ pub struct Stress {
     pub mem_verified: AtomicU64,
     /// Words each worker allocates in MEM mode.
     pub mem_words: AtomicU64,
+    /// Windows refused a worker even the smallest memory buffer at least once.
+    pub mem_refused: AtomicBool,
     /// Test hook: the next finished unit reports a wrong digest.
     pub inject: AtomicBool,
     stop: AtomicBool,
@@ -239,6 +269,7 @@ impl Stress {
             faults: Mutex::new(Vec::new()),
             mem_verified: AtomicU64::new(0),
             mem_words: AtomicU64::new(1 << 20),
+            mem_refused: AtomicBool::new(false),
             inject: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             started: Instant::now(),
@@ -290,6 +321,15 @@ impl Stress {
         }
     }
 
+    /// A worker's memory buffer. Remembers a refusal, so a run that tested no RAM can't pass.
+    fn mem_buffer(&self, alloc: impl Fn(usize) -> Option<Vec<u64>>) -> Option<Vec<u64>> {
+        let buf = fit(self.mem_words.load(Relaxed) as usize, alloc);
+        if buf.is_none() {
+            self.mem_refused.store(true, Relaxed);
+        }
+        buf
+    }
+
     fn work(&self, id: usize) {
         let me = &self.workers[id];
         let mut scratch = Scratch::new();
@@ -317,12 +357,12 @@ impl Stress {
                 }
                 MEM => {
                     if mem.is_empty() {
-                        let mut words = self.mem_words.load(Relaxed) as usize;
-                        // Halve until the allocation fits; another program may have taken RAM since we measured.
-                        while words > 1 << 16 && mem.try_reserve_exact(words).is_err() {
-                            words /= 2;
-                        }
-                        mem.resize(words.max(1 << 16), 0);
+                        let Some(buf) = self.mem_buffer(zeroed) else {
+                            // Nothing fits right now: try again shortly. No unit or byte is counted.
+                            std::thread::sleep(Duration::from_millis(25));
+                            continue;
+                        };
+                        mem = buf;
                     }
                     let go = || !self.stop.load(Relaxed) && me.mode.load(Relaxed) == MEM;
                     if let Some(e) = mem_pass(&mut mem, round.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ id as u64, &go, &self.mem_verified) {
@@ -381,6 +421,34 @@ mod tests {
         buf[77_777] ^= 1 << 40;
         let e = mem_verify(&buf, 9, 0, &|| true, &n).unwrap();
         assert_eq!((e.word, e.expected ^ e.got), (77_777, 1 << 40));
+    }
+
+    #[test]
+    fn memory_buffer_shrinks_until_it_fits() {
+        let buf = zeroed(100_000).unwrap();
+        assert_eq!((buf.len(), buf.capacity()), (100_000, 100_000));
+        assert!(buf.iter().all(|w| *w == 0));
+        // Refused, not aborted: no size, 256 TB (more than a process can address), overflow.
+        // black_box: an unused allocation may be optimised away and then "succeeds".
+        assert!([0, 1 << 45, usize::MAX].iter().all(|n| std::hint::black_box(zeroed(*n)).is_none()));
+
+        let up_to = |max: usize| move |n: usize| if n <= max { zeroed(n) } else { None };
+        let len = |words, max| fit(words, up_to(max)).map(|b| b.len());
+        assert_eq!(len(1 << 20, 1 << 20), Some(1 << 20));
+        assert_eq!(len(1 << 20, 300_000), Some(1 << 18));
+        assert_eq!(len(100_000, 70_000), Some(MEM_MIN));
+        assert_eq!(len(0, 1 << 20), Some(MEM_MIN));
+        assert_eq!(len(1 << 20, MEM_MIN - 1), None);
+    }
+
+    #[test]
+    fn only_a_refused_minimum_buffer_is_remembered() {
+        let s = Stress::start(); // idle workers, no load
+        assert!(s.mem_buffer(|n| if n == MEM_MIN { zeroed(n) } else { None }).is_some());
+        assert!(!s.mem_refused.load(Relaxed), "a smaller buffer is still a test");
+        assert!(s.mem_buffer(|_| None).is_none());
+        assert!(s.mem_refused.load(Relaxed));
+        s.stop();
     }
 
     #[test]

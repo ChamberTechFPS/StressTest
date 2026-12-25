@@ -98,6 +98,7 @@ const VERDICTS = {
   fail: (st) => ["fail", "✕", cap(`${part(st)}not stable`), `Failed ${fmtDur(st.ran_secs)} into a ${fmtDur(st.planned_secs)} test.`],
   crashed: (st) => ["fail", "✕", "Not stable", `The PC crashed or restarted ${fmtDur(st.ran_secs)} into the test.`],
   stopped: (st) => ["part", "!", "Test stopped early", `No errors in the ${fmtDur(st.ran_secs)} it ran, out of ${fmtDur(st.planned_secs)} planned. Not a full result.`],
+  incomplete: (st) => ["part", "!", "Memory not tested", `No errors in the ${fmtDur(st.ran_secs)} it ran, but memory could not be tested. Not a full result.`],
 };
 
 const WHAT = {
@@ -125,6 +126,7 @@ function stabilitySection(st) {
     const cut = mine.some((p) => p.start + p.secs > st.ran_secs + 1); // the test ended inside this phase
     const last = phases[phases.length - 1]?.name === name;
     const state = !mine.length ? `<span class="na">Not reached</span>`
+      : st.verdict === "incomplete" && name.startsWith("Memory") ? `<span class="na">Not tested</span>`
       : cut && last && st.verdict !== "pass" ? (bad ? `<span class="no">✕ Failed here</span>` : `<span class="na">Stopped here</span>`)
       : `<span class="yes">✓ Passed</span>`;
     return `<tr><td><strong>${esc(name)}</strong><br><span class="sub">${esc(WHAT[name] ?? "")}</span></td><td class="n">${mine.length ? fmtDur(ran) : "–"}</td><td class="n">${state}</td></tr>`;
@@ -265,5 +267,8 @@ if (typeof module !== "undefined" && require.main === module) {
   assert(partial.includes("Stopped here") && partial.includes("Not reached") && partial.includes("Only the processor was tested"));
   assert(stabilitySection({ ...cpu, verdict: "pass", ran_secs: 250 }).includes("<b>Processor: stable</b>"));
   assert.match(stabilitySection({ ...cpu, verdict: "pass", ram_verified_gb: 100, ram_tested_gb: 25 }), /400% coverage of 25 GB/);
+  // Memory that Windows refused to hand out was never tested, so nothing may call it stable or passed.
+  const noRam = stabilitySection({ ...cpu, verdict: "incomplete", planned: ["Memory"], phases: [{ name: "Memory", start: 0, secs: 100 }] });
+  assert(noRam.includes("<b>Memory not tested</b>") && noRam.includes("Not tested</span>") && !noRam.includes("✓ Passed"));
   console.log("report.js ok");
 }
