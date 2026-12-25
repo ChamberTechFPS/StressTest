@@ -513,7 +513,8 @@ pub struct SystemInfo {
 pub fn system_info(reading: Option<&Reading>, gpu: Option<String>) -> SystemInfo {
     let Ok(mut sys) = sysinfo::System::new() else { return SystemInfo::default() };
     sys.refresh_memory();
-    sys.refresh_cpu_all();
+    // Names and count only: asking for usage opens Windows performance counters, ~0.1 s of startup.
+    sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
     SystemInfo {
         cpu: sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
         cores: sysinfo::System::physical_core_count().unwrap_or(0),
@@ -689,6 +690,13 @@ mod tests {
         r.events.push(HwEvent { time: String::new(), id: 19, severity: "fail".into(), what: String::new() });
         judge(&mut r, false);
         assert_eq!(r.verdict, "fail");
+    }
+
+    #[test]
+    fn system_info_names_the_cpu_and_counts_threads() {
+        let s = system_info(None, None);
+        assert!(!s.cpu.is_empty());
+        assert!(s.threads >= std::thread::available_parallelism().unwrap().get());
     }
 
     #[test]
