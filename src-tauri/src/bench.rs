@@ -128,7 +128,7 @@ pub fn run(cfg: BenchCfg, progress: &dyn Fn(&str, f64), cancel: &AtomicBool) -> 
                 }
             });
         }
-        while start.elapsed() < deadline {
+        while start.elapsed() < deadline && !cancel.load(Relaxed) {
             progress("Processor: all cores", (done + start.elapsed().as_secs_f64()) / total);
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -233,5 +233,19 @@ mod tests {
         let r = run(BenchCfg::SMOKE, &|_, _| {}, &AtomicBool::new(false)).unwrap();
         println!("{}", serde_json::to_string_pretty(&BenchResult { frame_ms: vec![], ..r.clone() }).unwrap());
         assert!(r.logic_tps > 0.0 && r.multi_ups > 0.0 && r.overall > 0);
+    }
+
+    #[test]
+    fn stop_during_all_cores_does_not_wait_for_the_window() {
+        let (stop, pressed) = (AtomicBool::new(false), std::cell::Cell::new(None));
+        let progress = |label: &str, _| {
+            if label == "Processor: all cores" && !stop.swap(true, Relaxed) {
+                pressed.set(Some(Instant::now()));
+            }
+        };
+        let res = run(BenchCfg { cpu_secs: 2.0, ..BenchCfg::SMOKE }, &progress, &stop);
+        assert_eq!(res.unwrap_err(), "Stopped");
+        let waited = pressed.get().unwrap().elapsed();
+        assert!(waited < Duration::from_secs(1), "{waited:?}");
     }
 }
