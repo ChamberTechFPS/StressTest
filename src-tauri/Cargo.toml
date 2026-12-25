@@ -20,6 +20,9 @@ wgpu = "30"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_EventLog"] }
+
 [profile.release]
 strip = true
 lto = true
