@@ -69,7 +69,9 @@ pub fn parse(xml: &str) -> Vec<HwEvent> {
 pub fn since(start_unix: u64) -> Vec<HwEvent> {
     #[cfg(windows)]
     {
-        return parse(&read_log("System", start_unix));
+        let (xml, complete) = read_log("System", start_unix);
+        let events = parse(&xml);
+        return if complete { events } else { merge(events, parse(&wevtutil("System", start_unix))) };
     }
     #[cfg(not(windows))]
     {
@@ -78,12 +80,57 @@ pub fn since(start_unix: u64) -> Vec<HwEvent> {
     }
 }
 
+/// Adds the events only the second reader found, oldest first.
+#[cfg(windows)]
+fn merge(mut events: Vec<HwEvent>, other: Vec<HwEvent>) -> Vec<HwEvent> {
+    for ev in other {
+        if !events.contains(&ev) {
+            events.push(ev);
+        }
+    }
+    events.sort_by(|a, b| a.time.cmp(&b.time));
+    events
+}
+
+#[cfg(windows)]
+fn query(start_unix: u64) -> String {
+    format!(
+        "*[System[(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or Provider[@Name='Microsoft-Windows-Kernel-Power'] or \
+         Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting']) and TimeCreated[@SystemTime>='{}']]]",
+        iso_utc(start_unix)
+    )
+}
+
+/// The same answer from Windows' own tool. Slow while every core is loaded, so it is only the second
+/// opinion for when the in-process read could not finish.
+#[cfg(windows)]
+fn wevtutil(channel: &str, start_unix: u64) -> String {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("wevtutil")
+        .args(["qe", channel, &format!("/q:{}", query(start_unix)), "/f:xml", "/c:200"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// One event as XML, or None if Windows can't render it.
+#[cfg(windows)]
+fn render(event: windows_sys::Win32::System::EventLog::EVT_HANDLE) -> Option<String> {
+    use windows_sys::Win32::System::EventLog::{EvtRender, EvtRenderEventXml};
+    // The first call only asks for the size, in bytes including the closing zero.
+    let (mut bytes, mut props) = (0, 0);
+    unsafe { EvtRender(0, event, EvtRenderEventXml, 0, std::ptr::null_mut(), &mut bytes, &mut props) };
+    let mut buf = vec![0u16; bytes.div_ceil(2) as usize];
+    let ok = unsafe { EvtRender(0, event, EvtRenderEventXml, bytes, buf.as_mut_ptr().cast(), &mut bytes, &mut props) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string())
+}
+
 /// XML of the first 200 matching events, oldest first: what `wevtutil qe <channel> /q:... /f:xml /c:200`
 /// prints. Asked in-process, because the test loop waits for the answer and starting a program is slow
-/// while every core is loaded.
+/// while every core is loaded. False if anything went wrong, so events may be missing.
 #[cfg(windows)]
-fn read_log(channel: &str, start_unix: u64) -> String {
-    use std::ptr::null_mut;
+fn read_log(channel: &str, start_unix: u64) -> (String, bool) {
     use windows_sys::Win32::System::EventLog::*;
 
     struct Handle(EVT_HANDLE);
@@ -93,35 +140,27 @@ fn read_log(channel: &str, start_unix: u64) -> String {
         }
     }
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let query = format!(
-        "*[System[(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or Provider[@Name='Microsoft-Windows-Kernel-Power'] or \
-         Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting']) and TimeCreated[@SystemTime>='{}']]]",
-        iso_utc(start_unix)
-    );
-    let (channel, query) = (wide(channel), wide(&query));
-    let mut xml = String::new();
+    let (channel, query) = (wide(channel), wide(&query(start_unix)));
+    let (mut xml, mut complete) = (String::new(), true);
     let results = unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryForwardDirection) };
     if results == 0 {
-        return xml;
+        return (xml, false);
     }
     let results = Handle(results);
-    let mut buf: Vec<u16> = Vec::new();
     for _ in 0..200 {
         let (mut event, mut got) = (0, 0);
-        // Fails with "no more items" at the end of the results.
         if unsafe { EvtNext(results.0, 1, &mut event, u32::MAX, 0, &mut got) } == 0 {
+            // 259 is ERROR_NO_MORE_ITEMS, the normal end. Anything else stopped the read early.
+            complete &= std::io::Error::last_os_error().raw_os_error() == Some(259);
             break;
         }
         let event = Handle(event);
-        // The first call only asks for the size, in bytes including the closing zero.
-        let (mut bytes, mut props) = (0, 0);
-        unsafe { EvtRender(0, event.0, EvtRenderEventXml, 0, null_mut(), &mut bytes, &mut props) };
-        buf.resize(bytes.div_ceil(2) as usize, 0);
-        if unsafe { EvtRender(0, event.0, EvtRenderEventXml, bytes, buf.as_mut_ptr().cast(), &mut bytes, &mut props) } != 0 {
-            xml.push_str(String::from_utf16_lossy(&buf).trim_end_matches('\0'));
+        match render(event.0) {
+            Some(ev) => xml.push_str(&ev),
+            None => complete = false,
         }
     }
-    xml
+    (xml, complete)
 }
 
 #[cfg(test)]
@@ -147,24 +186,50 @@ mod tests {
         assert_eq!(ev[2].severity, "warn");
     }
 
-    /// The in-process reader must return what Windows' own tool prints for the same question.
+    /// Both readers must return what Windows' own tool prints for the same question.
     #[cfg(windows)]
     #[test]
     fn reads_the_same_events_as_wevtutil() {
         let query = "/q:*[System[(Provider[@Name='Microsoft-Windows-WHEA-Logger'] or Provider[@Name='Microsoft-Windows-Kernel-Power'] or \
                      Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting']) and TimeCreated[@SystemTime>='1970-01-01T00:00:00.000Z']]]";
-        let out = std::process::Command::new("wevtutil").args(["qe", "System", query, "/f:xml", "/c:200"]).output().unwrap();
-        // wevtutil puts each event on its own line and may re-encode text outside ASCII.
-        let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
-        let ours = read_log("System", 0);
-        assert_eq!(plain(&ours), plain(&String::from_utf8_lossy(&out.stdout)));
-        assert!(ours.matches("<Event ").count() <= 200);
+        // /uni prints UTF-16, so no letter is changed on the way. Each event is on its own line.
+        let plain = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '\u{feff}').collect::<String>();
+        for _ in 0..10 {
+            let (ours, complete) = read_log("System", 0);
+            let out = std::process::Command::new("wevtutil").args(["qe", "System", query, "/f:xml", "/c:200", "/uni:true"]).output().unwrap();
+            let fallback = parse(&wevtutil("System", 0));
+            if read_log("System", 0).0 != ours {
+                continue; // The log changed while we were reading it, so ask everyone again.
+            }
+            let theirs: Vec<u16> = out.stdout.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+            assert!(out.status.success() && complete);
+            assert_eq!(plain(&ours), plain(&String::from_utf16_lossy(&theirs)));
+            assert_eq!(parse(&ours), fallback);
+            assert!(ours.matches("<Event ").count() <= 200);
+            return;
+        }
+        panic!("the System log changed during every one of 10 reads");
+    }
+
+    /// No match is a full answer. A log or an event that can't be read is not: it must send us to wevtutil.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_read_is_not_taken_for_an_empty_log() {
+        assert_eq!(read_log("System", 4_000_000_000), (String::new(), true));
+        assert_eq!(read_log("No-Such-Log", 0), (String::new(), false));
+        assert_eq!(wevtutil("No-Such-Log", 0), "");
+        assert_eq!(render(0), None);
     }
 
     #[cfg(windows)]
     #[test]
-    fn unreadable_log_or_no_match_is_empty() {
-        assert_eq!(read_log("No-Such-Log", 0), "");
-        assert_eq!(read_log("System", 4_000_000_000), "");
+    fn merge_keeps_every_event_once_in_time_order() {
+        let ev = |time: &str, id| HwEvent { time: time.into(), id, severity: "fail".into(), what: "x".into() };
+        let (a, b, c) = (ev("2026-11-09T14:03:20.1Z", 19), ev("2026-11-09T14:03:21.2Z", 18), ev("2026-11-09T14:03:22.3Z", 47));
+        let all = vec![a.clone(), b.clone(), c.clone()];
+        assert_eq!(merge(vec![a.clone(), c.clone()], all.clone()), all); // one event could not be rendered
+        assert_eq!(merge(vec![a.clone(), c.clone()], vec![a.clone(), b.clone()]), all); // wevtutil stopped early too
+        assert_eq!(merge(all.clone(), vec![]), all); // wevtutil could not start
+        assert_eq!(merge(vec![], all.clone()), all); // the in-process read failed at once
     }
 }
