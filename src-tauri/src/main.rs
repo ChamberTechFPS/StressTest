@@ -14,7 +14,7 @@ use sensors::Sensors;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 struct App {
     store: Arc<Store>,
@@ -41,7 +41,7 @@ fn new_record(kind: &str, label: String, client: String, sensors: &Sensors, gpu:
 }
 
 /// Runs `job` on its own thread; one job at a time.
-fn launch(app: &App, kind: &str, job: impl FnOnce(&Sensors, &Mutex<Live>, &AtomicBool, &Store) -> Result<Record, String> + Send + 'static) -> Result<(), String> {
+fn launch(handle: tauri::AppHandle, app: &App, kind: &str, job: impl FnOnce(&Sensors, &Mutex<Live>, &AtomicBool, &Store) -> Result<Record, String> + Send + 'static) -> Result<(), String> {
     if app.busy.swap(true, Relaxed) {
         return Err("A test is already running.".into());
     }
@@ -57,17 +57,19 @@ fn launch(app: &App, kind: &str, job: impl FnOnce(&Sensors, &Mutex<Live>, &Atomi
             Err(e) => l.error = Some(e),
         }
         busy.store(false, Relaxed);
+        drop(l);
+        let _ = handle.emit("run-ended", ());
     });
     Ok(())
 }
 
 #[tauri::command]
-fn start_stability(app: State<'_, App>, minutes: f64, client: String, test: String, profile: String) -> Result<(), String> {
+fn start_stability(handle: tauri::AppHandle, app: State<'_, App>, minutes: f64, client: String, test: String, profile: String) -> Result<(), String> {
     let profile = run::profile(&test, &profile)?;
     if !(1.0..=24.0 * 60.0).contains(&minutes) {
         return Err("Pick a length between 1 minute and 24 hours.".into());
     }
-    launch(&app, "stability", move |sensors, live, stop, store| {
+    launch(handle, &app, "stability", move |sensors, live, stop, store| {
         let marker = store.marker();
         std::fs::create_dir_all(&store.0).map_err(|e| e.to_string())?;
         let ctx = Ctx { sensors, live, stop, marker: Some(&marker), client: &client, inject_at: None, allow_software_gpu: false };
@@ -79,8 +81,8 @@ fn start_stability(app: State<'_, App>, minutes: f64, client: String, test: Stri
 }
 
 #[tauri::command]
-fn start_benchmark(app: State<'_, App>, label: String, client: String) -> Result<(), String> {
-    launch(&app, "benchmark", move |sensors, live, stop, _| {
+fn start_benchmark(handle: tauri::AppHandle, app: State<'_, App>, label: String, client: String) -> Result<(), String> {
+    launch(handle, &app, "benchmark", move |sensors, live, stop, _| {
         let progress = |phase: &str, frac: f64| {
             let mut l = live.lock().unwrap();
             l.phase = phase.into();

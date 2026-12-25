@@ -184,7 +184,15 @@ function renderRunning() {
 
 // ---------- poll ----------
 
-async function poll() {
+// A completion can arrive after status took its snapshot. Queue another read,
+// but finish acknowledging and displaying the previous result first.
+let pendingPoll = Promise.resolve();
+function poll() {
+  pendingPoll = pendingPoll.then(readStatus, readStatus);
+  return pendingPoll;
+}
+
+async function readStatus() {
   try {
     live = await invoke("status");
   } catch {
@@ -267,4 +275,7 @@ document.querySelectorAll("[data-url]").forEach((b) => (b.onclick = () => window
   }
   poll();
   setInterval(poll, 1000);
+  window.__TAURI__.event.listen("run-ended", poll).catch(() => {
+    // The interval also handles missed events and unavailable listeners.
+  });
 })();
