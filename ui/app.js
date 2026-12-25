@@ -3,7 +3,7 @@
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
-let records = [];
+let records = []; // summaries for the home list; openReport fetches the full records
 let system = {};
 let catalog = { tests: [], profiles: [] };
 
@@ -18,6 +18,7 @@ const LENGTHS = {
 let live = {};
 let runSamples = []; // live chart points for the run on screen
 let shown = null; // { parts, title } of the open report
+let opening = 0; // changes with every screen change and report request, so a late answer can tell it is stale
 let logo = "";
 
 const errText = (e) => String(e?.message ?? e).split("\n")[0].slice(0, 200);
@@ -33,6 +34,7 @@ function toast(text, error) {
 }
 
 function show(view) {
+  opening++;
   for (const id of ["home", "running", "report"]) $(id).hidden = id !== view;
 }
 
@@ -86,8 +88,14 @@ function renderHome() {
         del.title = "Click again to delete";
         return setTimeout(() => del.classList.remove("btn-danger"), 3000);
       }
-      await invoke("delete_record", { id: r.id }).catch((e) => toast(errText(e), true));
-      await refresh();
+      try {
+        await invoke("delete_record", { id: r.id });
+        records = records.filter((x) => x.id !== r.id);
+        renderHome();
+      } catch (e) {
+        toast(errText(e), true);
+        await refresh();
+      }
     };
     row.append(view, del);
     box.append(row);
@@ -130,7 +138,18 @@ async function refresh() {
 
 // ---------- report ----------
 
-function openReport(parts) {
+/** Opens the report for the picked home list rows. */
+async function openReport(rows) {
+  const mine = ++opening;
+  const parts = {};
+  try {
+    await Promise.all(Object.keys(rows).map(async (k) => rows[k] && (parts[k] = await invoke("get_record", { id: rows[k].id }))));
+  } catch {
+    if (mine !== opening) return;
+    toast("This result can't be opened. It was deleted or its file is damaged.", true);
+    return refresh();
+  }
+  if (mine !== opening) return;
   const main = parts.stability ?? parts.after ?? parts.before;
   shown = { parts, title: `ChamberTech report ${main.client || main.system?.pc_name || ""} ${new Date(main.time * 1000).toISOString().slice(0, 10)}`.replace(/\s+/g, " ").trim() };
   $("report-sheet").innerHTML = `<style>${REPORT_CSS}</style>${reportHtml(parts, logo)}`;
@@ -261,7 +280,7 @@ document.querySelectorAll("[data-url]").forEach((b) => (b.onclick = () => window
   if (o.recovered) {
     const rec = records.find((r) => r.id === o.recovered);
     if (rec) {
-      openReport({ stability: rec });
+      await openReport({ stability: rec });
       toast("The last stability test never finished: the PC crashed or restarted. Saved as a failed result.", true);
     }
   }
