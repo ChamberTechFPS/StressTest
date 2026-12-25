@@ -669,10 +669,11 @@ mod tests {
         let sensors = Sensors::start(Path::new("/nonexistent"));
         let (live, stop) = (Mutex::new(Live::default()), AtomicBool::new(false));
         let full = profile("full", "balanced").unwrap();
-        let ok = stability(&ctx(&sensors, &live, &stop, None), 10.0, full).unwrap();
+        // Long enough for the memory phase to fill 80% of free RAM and then read some of it back.
+        let ok = stability(&ctx(&sensors, &live, &stop, None), 20.0, full).unwrap();
         assert_eq!(ok.verdict, "pass", "{:?}", ok.faults);
         assert!(ok.cpu_checks > 0 && ok.ram_verified_gb > 0.0);
-        assert!(ok.ran_secs >= 10.0 && ok.phases.len() >= 3);
+        assert!(ok.ran_secs >= 20.0 && ok.phases.len() >= 3);
 
         let bad = stability(&ctx(&sensors, &live, &stop, Some(1.0)), 10.0, full).unwrap();
         assert_eq!(bad.verdict, "fail");
