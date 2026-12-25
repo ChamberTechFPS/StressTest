@@ -75,10 +75,13 @@ function addRows() {
     const row = document.createElement("div");
     row.className = "row";
     row.tabIndex = -1; // focus lands here after "Show more" or a delete
+    row.role = "group"; // so a screen reader reads the label below when it does
     const [cls, text] = r.stability ? VERDICT_BADGE[r.stability.verdict] ?? ["", r.stability.verdict] : ["violet", `${fmtInt(r.bench.overall)} pts`];
     const st = r.stability;
     const what = st ? [`${st.test_name || "Stability"} test`, st.test === "full" && st.profile === "balanced" ? "" : st.profile_name, fmtDur(st.ran_secs)].filter(Boolean).join(" · ") : `Benchmark${r.label ? ` · ${r.label}` : ""}`;
-    row.innerHTML = `<span class="badge ${cls}">${esc(text)}</span><div class="row-info"><strong>${esc(what)}</strong><div class="meta">${esc(fmtDate(r.time, dates))}${r.client ? ` · ${esc(r.client)}` : ""}</div></div>`;
+    const when = fmtDate(r.time, dates);
+    row.ariaLabel = `${text}, ${what}, ${when}`;
+    row.innerHTML = `<span class="badge ${cls}">${esc(text)}</span><div class="row-info"><strong>${esc(what)}</strong><div class="meta">${esc(when)}${r.client ? ` · ${esc(r.client)}` : ""}</div></div>`;
     const view = document.createElement("button");
     view.className = "btn";
     view.type = "button";
