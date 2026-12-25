@@ -182,7 +182,7 @@ fn selftest(out: Option<String>) -> i32 {
     let t_bench0 = t.elapsed().as_secs_f64();
     let bench = bench::run(BenchCfg::SMOKE, &|_, _| {}, &stop);
     let t_bench = t.elapsed().as_secs_f64() - t_bench0;
-    let ok = false && others_ok && clean.verdict == "pass" && faulty.verdict == "fail" && bench.as_ref().is_ok_and(|b| b.overall > 0);
+    let ok = others_ok && clean.verdict == "pass" && faulty.verdict == "fail" && bench.as_ref().is_ok_and(|b| b.overall > 0);
     let report = serde_json::json!({
         "ok": ok,
         "wall_secs": { "clean": t_clean, "faulty": t_faulty, "bench": t_bench },
