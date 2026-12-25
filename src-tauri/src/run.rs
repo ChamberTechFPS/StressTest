@@ -542,6 +542,53 @@ pub struct Record {
     pub bench: Option<BenchResult>,
 }
 
+/// What the home list shows of a record: the same field names, without the samples and frame
+/// times. The report asks for the whole record.
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub id: String,
+    pub time: u64,
+    pub label: String,
+    pub client: String,
+    pub stability: Option<StabilitySummary>,
+    pub bench: Option<BenchSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StabilitySummary {
+    pub verdict: String,
+    pub ran_secs: f64,
+    pub test: String,
+    pub test_name: String,
+    pub profile: String,
+    pub profile_name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BenchSummary {
+    pub overall: u32,
+}
+
+impl From<Record> for Summary {
+    fn from(r: Record) -> Self {
+        Summary {
+            id: r.id,
+            time: r.time,
+            label: r.label,
+            client: r.client,
+            stability: r.stability.map(|s| StabilitySummary {
+                verdict: s.verdict,
+                ran_secs: s.ran_secs,
+                test: s.test,
+                test_name: s.test_name,
+                profile: s.profile,
+                profile_name: s.profile_name,
+            }),
+            bench: r.bench.map(|b| BenchSummary { overall: b.overall }),
+        }
+    }
+}
+
 pub struct Store(pub PathBuf);
 
 impl Store {
@@ -563,14 +610,16 @@ impl Store {
         std::fs::write(self.path(&rec.id)?, json).map_err(|e| format!("Could not save the result: {e}"))
     }
 
-    /// Newest first. Unreadable files are skipped.
-    pub fn list(&self) -> Vec<Record> {
-        let mut all: Vec<Record> = std::fs::read_dir(&self.0)
+    /// Newest first. Unreadable files are skipped. Each file is parsed as a whole record, so
+    /// every listed result can also be opened, but only its summary is kept.
+    pub fn list(&self) -> Vec<Summary> {
+        let mut all: Vec<Summary> = std::fs::read_dir(&self.0)
             .into_iter()
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+            .filter_map(|e| serde_json::from_slice::<Record>(&std::fs::read(e.path()).ok()?).ok())
+            .map(Summary::from)
             .collect();
         all.sort_by(|a, b| b.time.cmp(&a.time).then(b.id.cmp(&a.id)));
         all
@@ -705,6 +754,41 @@ mod tests {
         assert!(!store.marker().exists());
         assert!(store.delete("../evil").is_err());
         store.delete(&rec.id).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn list_gives_summaries_of_records_that_can_be_opened() {
+        let dir = std::env::temp_dir().join(format!("chamber-st-list-{}", std::process::id()));
+        let store = Store(dir.clone());
+        assert!(store.list().is_empty(), "no folder yet");
+        let stability = StabilityResult { verdict: "pass".into(), test: "cpu".into(), test_name: "Processor".into(), profile: "balanced".into(), profile_name: "Balanced".into(), ran_secs: 60.5, samples: vec![Sample::default(); 3], ..Default::default() };
+        let bench = BenchResult { overall: 11_400, frame_ms: vec![5.25; 3], ..Default::default() };
+        let old = Record { id: "100-stability".into(), time: 100, client: "Sam".into(), stability: Some(stability), ..Default::default() };
+        let new = Record { id: "200-benchmark".into(), time: 200, label: "Before".into(), bench: Some(bench), ..Default::default() };
+        store.save(&old).unwrap();
+        store.save(&new).unwrap();
+        // Damaged files and files that are not a whole record are not listed.
+        let whole = std::fs::read(dir.join("100-stability.json")).unwrap();
+        std::fs::write(dir.join("300-stability.json"), &whole[..whole.len() / 2]).unwrap();
+        std::fs::write(dir.join("301-stability.json"), b"").unwrap();
+        std::fs::write(dir.join("302-stability.json"), serde_json::to_vec(&store.list()[1]).unwrap()).unwrap();
+
+        let list = store.list();
+        assert_eq!(list.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["200-benchmark", "100-stability"], "newest first");
+        // Every summary field has the name and value it has in the record: the UI reads both.
+        for row in &list {
+            let full = serde_json::json!(store.get(&row.id).unwrap());
+            for (key, value) in serde_json::json!(row).as_object().unwrap() {
+                match value.as_object() {
+                    Some(part) => assert!(part.iter().all(|(k, v)| full[key].get(k) == Some(v)), "{key}"),
+                    None => assert_eq!(full.get(key), Some(value), "{key}"),
+                }
+            }
+        }
+        assert_eq!(store.get("100-stability").unwrap().stability.unwrap().samples.len(), 3);
+        store.delete("100-stability").unwrap();
+        assert!(store.get("100-stability").is_err() && store.get("300-stability").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

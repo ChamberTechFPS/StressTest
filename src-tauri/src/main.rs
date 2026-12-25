@@ -128,6 +128,13 @@ fn overview(app: State<'_, App>) -> serde_json::Value {
     })
 }
 
+/// The whole record behind a row of the home list, for its report. As a JSON value, because that
+/// widens the f32 readings: sent directly they round differently, and a report opened again would change.
+#[tauri::command]
+fn get_record(app: State<'_, App>, id: String) -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!(app.store.get(&id)?))
+}
+
 #[tauri::command]
 fn update_record(app: State<'_, App>, id: String, label: String, client: String) -> Result<(), String> {
     let mut rec = app.store.get(&id)?;
@@ -231,6 +238,7 @@ fn main() {
             status,
             acknowledge,
             overview,
+            get_record,
             update_record,
             delete_record,
             save_report

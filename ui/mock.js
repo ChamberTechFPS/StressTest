@@ -44,10 +44,13 @@
     Object.assign(stability, { verdict: "fail", ran_secs: 432, faults: [{ secs: 431, source: "CPU integer", detail: "Logical CPU 6 returned a wrong result (got 9f0ae7986997c8bf, expected 9f0ae7986997c8be)" }], samples: stability.samples.slice(0, 72), phases: stability.phases.slice(0, 2), ram_verified_gb: 0, gpu_frames: 0, gpu_checks: 0, cpu_checks: 288100 });
   }
 
+  // Like the engine: the list gets summaries, a report asks for the full record.
+  const pick = (o, keys) => o && Object.fromEntries(keys.map((k) => [k, o[k]]));
+  const summary = (r) => ({ ...pick(r, ["id", "time", "label", "client"]), stability: pick(r.stability, ["verdict", "ran_secs", "test", "test_name", "profile", "profile_name"]), bench: pick(r.bench, ["overall"]) });
   let run = null;
   const reading = (hot) => ({ pawnio: location.hash !== "#nodriver", cpu_temp: location.hash === "#nodriver" ? null : hot ? 81 + Math.random() * 3 : 41, cpu_clock: hot ? 4870 : 3600, gpu_temp: hot ? 64 : 38, gpu_clock: hot ? 2790 : 210 });
   const api = {
-    overview: () => ({ system, records, tests, profiles, recovered: null, version: "1.0.0", is_windows: false }),
+    overview: () => ({ system, records: records.map(summary), tests, profiles, recovered: null, version: "1.0.0", is_windows: false }),
     status: () => {
       if (!run) return { kind: "", reading: reading(false) };
       const elapsed = (Date.now() - run.t0) / 1000 * (run.kind === "stability" ? 60 : 1);
@@ -63,6 +66,11 @@
     start_benchmark: () => void (run = { kind: "benchmark", t0: Date.now(), total: 8 }),
     stop: () => void (run && (run.stop = true)),
     acknowledge: () => {},
+    get_record: ({ id }) => {
+      const r = records.find((x) => x.id === id);
+      if (!r) throw "No such record";
+      return r;
+    },
     delete_record: ({ id }) => void (records = records.filter((r) => r.id !== id)),
     save_report: () => {},
   };
