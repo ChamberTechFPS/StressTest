@@ -175,7 +175,8 @@ main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px; }
 .run-head > div { flex: 1; }
 .run-phase { font-size: 28px; font-weight: 800; letter-spacing: -0.01em; }
 .bar { height: 10px; margin: 16px 0 6px; border-radius: 5px; background: var(--raised); overflow: hidden; }
-.bar i { display: block; height: 100%; width: 0; background: var(--violet); box-shadow: 0 0 14px var(--glow); transition: width 1s linear; }
+/* No width transition: it is updated every second, so it would redraw at the full refresh rate for the whole run. */
+.bar i { display: block; height: 100%; width: 0; background: var(--violet); box-shadow: 0 0 14px var(--glow); }
 .steps { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
 .stat { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); }
