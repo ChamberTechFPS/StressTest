@@ -17,6 +17,7 @@ const LENGTHS = {
 };
 let live = {};
 let runSamples = []; // live chart points for the run on screen
+let runExtremes = {};
 let shown = null; // { parts, title } of the open report
 let logo = "";
 
@@ -156,6 +157,31 @@ function tile(value, label, cls = "") {
   return `<div class="stat ${cls}"><b>${value}</b><span>${label}</span></div>`;
 }
 
+function updateRunChart(live, r) {
+  const sample = { t: live.elapsed, cpu_temp: r.cpu_temp, gpu_temp: r.gpu_temp };
+  // Keep actual readings at the run-wide highs and lows, even between redraws.
+  for (const key of ["cpu_temp", "gpu_temp"]) {
+    if (sample[key] == null) continue;
+    const range = runExtremes[key] ??= { min: sample, max: sample };
+    if (sample[key] < range.min[key]) range.min = sample;
+    if (sample[key] > range.max[key]) range.max = sample;
+  }
+
+  const interval = Math.max(1, Math.ceil(live.total / 1500));
+  const last = runSamples.at(-1);
+  // The engine publishes once per whole second with fractional timing jitter.
+  if (last && Math.floor(sample.t) < Math.floor(last.t) + interval) return;
+  runSamples.push(sample);
+  const samples = runSamples.slice();
+  for (const { min, max } of Object.values(runExtremes)) {
+    for (const point of [min, max]) {
+      if (!samples.includes(point)) samples.push(point);
+    }
+  }
+  samples.sort((a, b) => a.t - b.t);
+  $("run-chart").innerHTML = tempChart({ ran_secs: live.total, samples, phases: [] }, { cpu: "#a78bfa", gpu: "#2dd4bf", ink: "#8a8a99", grid: "#353541" });
+}
+
 function renderRunning() {
   const r = live.reading ?? {};
   const stability = live.kind === "stability";
@@ -173,10 +199,8 @@ function renderRunning() {
   $("run-tiles").innerHTML = tiles.join("");
 
   if (stability && (r.cpu_temp != null || r.gpu_temp != null)) {
-    runSamples.push({ t: live.elapsed, cpu_temp: r.cpu_temp, gpu_temp: r.gpu_temp });
-    if (runSamples.length > 1500) runSamples = runSamples.filter((_, i) => i % 2 === 0);
     $("run-chart").hidden = false;
-    $("run-chart").innerHTML = tempChart({ ran_secs: live.total, samples: runSamples, phases: [] }, { cpu: "#a78bfa", gpu: "#2dd4bf", ink: "#8a8a99", grid: "#353541" });
+    updateRunChart(live, r);
   } else {
     $("run-chart").hidden = true;
   }
@@ -200,6 +224,7 @@ async function poll() {
   if (live.kind) {
     if ($("running").hidden) {
       runSamples = [];
+      runExtremes = {};
       show("running");
     }
     renderRunning();
