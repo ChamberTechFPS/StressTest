@@ -2,7 +2,7 @@
 //! (LibreHardwareMonitor) that ships next to the app. See sensors/sensors.cs.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -51,6 +51,32 @@ impl Reading {
     }
 }
 
+// Helper JSON is normally a few hundred bytes. Count the line ending in the limit.
+const MAX_LINE_BYTES: usize = 64 * 1024;
+
+fn read_samples(mut input: impl BufRead, mut publish: impl FnMut(Reading)) -> io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = input.by_ref().take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if n > MAX_LINE_BYTES {
+            // Never interpret a JSON-looking suffix of a corrupt line as a sample.
+            if !line.ends_with(b"\n") {
+                input.skip_until(b'\n')?;
+            }
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(&line) {
+            if let Ok(r) = serde_json::from_str::<Reading>(text) {
+                publish(r.cleaned());
+            }
+        }
+    }
+}
+
 pub struct Sensors {
     latest: Arc<Mutex<Option<(Instant, Reading)>>>,
     child: Mutex<Option<Child>>,
@@ -71,11 +97,9 @@ impl Sensors {
         if let Some(out) = child.as_mut().and_then(|c| c.stdout.take()) {
             let latest = latest.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if let Ok(r) = serde_json::from_str::<Reading>(&line) {
-                        *latest.lock().unwrap() = Some((Instant::now(), r.cleaned()));
-                    }
-                }
+                let _ = read_samples(BufReader::new(out), |r| {
+                    *latest.lock().unwrap() = Some((Instant::now(), r));
+                });
             });
         }
         Sensors { latest, child: Mutex::new(child) }
@@ -100,6 +124,28 @@ impl Drop for Sensors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temperatures(input: &[u8]) -> Vec<Option<f32>> {
+        let mut values = Vec::new();
+        read_samples(BufReader::with_capacity(7, input), |r| values.push(r.cpu_temp)).unwrap();
+        values
+    }
+
+    #[test]
+    fn skips_bad_json_and_invalid_utf8_and_keeps_final_sample() {
+        let input = b"{\"cpu_temp\":0}\r\ninvalid\n{\"unknown\":\"\xff\"}\n{\"cpu_temp\":42}";
+        assert_eq!(temperatures(input), [None, Some(42.0)]);
+    }
+
+    #[test]
+    fn accepts_limit_and_skips_whole_oversized_lines() {
+        let exact = format!("{}{{}}\n", " ".repeat(MAX_LINE_BYTES - 3));
+        let input = format!("{exact} {exact}{{\"cpu_temp\":41}}\n{}{{}}\n{{\"cpu_temp\":42}}\n",
+            "x".repeat(MAX_LINE_BYTES + 1));
+        assert_eq!(temperatures(input.as_bytes()), [None, Some(41.0), Some(42.0)]);
+        assert!(temperatures(&vec![b'x'; MAX_LINE_BYTES + 1]).is_empty());
+        assert!(temperatures(b"").is_empty());
+    }
 
     #[test]
     fn parses_a_helper_line_with_nulls() {
