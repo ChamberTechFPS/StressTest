@@ -202,7 +202,7 @@ impl Stats {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StabilityResult {
-    /// "pass", "fail", "stopped" or "crashed"
+    /// "pass", "fail", "stopped", "crashed" or "incomplete" (memory was planned but could not be tested)
     pub verdict: String,
     pub planned_secs: f64,
     pub ran_secs: f64,
@@ -226,6 +226,9 @@ pub struct StabilityResult {
     pub ram_verified_gb: f64,
     /// RAM the memory phases claimed. verified / tested = coverage.
     pub ram_tested_gb: f64,
+    /// Windows refused memory to the test at least once. Only `judge` needs it.
+    #[serde(skip)]
+    pub ram_refused: bool,
     pub gpu_frames: u64,
     pub gpu_checks: u64,
     pub gpu_name: Option<String>,
@@ -461,6 +464,7 @@ pub fn stability(ctx: &Ctx, secs: f64, profile: &Profile) -> Result<StabilityRes
         res.gpu_checks = g.checks.load(Relaxed);
     }
     stress.stop();
+    res.ram_refused = stress.mem_refused.load(Relaxed);
     res.faults = stress.faults.lock().unwrap().clone();
     res.events = events::since(start_unix);
     if let Some(path) = ctx.marker {
@@ -473,9 +477,14 @@ pub fn stability(ctx: &Ctx, secs: f64, profile: &Profile) -> Result<StabilityRes
 /// Sets the verdict and the notes that go on the report.
 pub fn judge(res: &mut StabilityResult, stopped: bool) {
     let failed = !res.faults.is_empty() || res.events.iter().any(|e| e.severity == "fail");
-    res.verdict = if failed { "fail" } else if stopped { "stopped" } else { "pass" }.into();
+    // Verifying nothing is not enough on its own: a slow PC can do that in a very short phase.
+    let no_ram = res.ram_refused && res.ram_verified_gb == 0.0;
+    res.verdict = if failed { "fail" } else if stopped { "stopped" } else if no_ram { "incomplete" } else { "pass" }.into();
     let s = &res.stats;
     let mut w = Vec::new();
+    if no_ram {
+        w.push("Memory was not tested: Windows had no free memory to give the test. Close other programs and run it again.".into());
+    }
     if let Some(t) = s.cpu_temp_max.filter(|t| *t >= CPU_WARN_C) {
         w.push(format!("The processor reached {t:.0}°C. That is its thermal limit, so better cooling would add performance."));
     }
@@ -689,6 +698,25 @@ mod tests {
         r.events.push(HwEvent { time: String::new(), id: 19, severity: "fail".into(), what: String::new() });
         judge(&mut r, false);
         assert_eq!(r.verdict, "fail");
+    }
+
+    #[test]
+    fn refused_memory_with_nothing_verified_is_not_a_pass() {
+        let judged = |ram_refused, ram_verified_gb, stopped, fault: bool| {
+            let mut r = StabilityResult { cpu_temp_read: true, ram_refused, ram_verified_gb, ..Default::default() };
+            if fault {
+                r.faults.push(Fault { secs: 1, source: "RAM".into(), detail: String::new() });
+            }
+            judge(&mut r, stopped);
+            (r.verdict, r.warnings.len())
+        };
+        assert_eq!(judged(true, 0.0, false, false), ("incomplete".into(), 1));
+        // Slow PC that verified nothing, and a refusal that recovered: still a pass, no note.
+        assert_eq!(judged(false, 0.0, false, false), ("pass".into(), 0));
+        assert_eq!(judged(true, 0.5, false, false), ("pass".into(), 0));
+        // An error or an early stop still wins.
+        assert_eq!(judged(true, 0.0, false, true).0, "fail");
+        assert_eq!(judged(true, 0.0, true, false).0, "stopped");
     }
 
     #[test]

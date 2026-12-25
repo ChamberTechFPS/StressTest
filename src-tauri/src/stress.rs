@@ -250,6 +250,8 @@ pub struct Stress {
     pub mem_verified: AtomicU64,
     /// Words each worker allocates in MEM mode.
     pub mem_words: AtomicU64,
+    /// Windows refused a worker even the smallest memory buffer at least once.
+    pub mem_refused: AtomicBool,
     /// Test hook: the next finished unit reports a wrong digest.
     pub inject: AtomicBool,
     stop: AtomicBool,
@@ -267,6 +269,7 @@ impl Stress {
             faults: Mutex::new(Vec::new()),
             mem_verified: AtomicU64::new(0),
             mem_words: AtomicU64::new(1 << 20),
+            mem_refused: AtomicBool::new(false),
             inject: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             started: Instant::now(),
@@ -318,6 +321,15 @@ impl Stress {
         }
     }
 
+    /// A worker's memory buffer. Remembers a refusal, so a run that tested no RAM can't pass.
+    fn mem_buffer(&self, alloc: impl Fn(usize) -> Option<Vec<u64>>) -> Option<Vec<u64>> {
+        let buf = fit(self.mem_words.load(Relaxed) as usize, alloc);
+        if buf.is_none() {
+            self.mem_refused.store(true, Relaxed);
+        }
+        buf
+    }
+
     fn work(&self, id: usize) {
         let me = &self.workers[id];
         let mut scratch = Scratch::new();
@@ -345,7 +357,7 @@ impl Stress {
                 }
                 MEM => {
                     if mem.is_empty() {
-                        let Some(buf) = fit(self.mem_words.load(Relaxed) as usize, zeroed) else {
+                        let Some(buf) = self.mem_buffer(zeroed) else {
                             // Nothing fits right now: try again shortly. No unit or byte is counted.
                             std::thread::sleep(Duration::from_millis(25));
                             continue;
@@ -427,6 +439,16 @@ mod tests {
         assert_eq!(len(100_000, 70_000), Some(MEM_MIN));
         assert_eq!(len(0, 1 << 20), Some(MEM_MIN));
         assert_eq!(len(1 << 20, MEM_MIN - 1), None);
+    }
+
+    #[test]
+    fn only_a_refused_minimum_buffer_is_remembered() {
+        let s = Stress::start(); // idle workers, no load
+        assert!(s.mem_buffer(|n| if n == MEM_MIN { zeroed(n) } else { None }).is_some());
+        assert!(!s.mem_refused.load(Relaxed), "a smaller buffer is still a test");
+        assert!(s.mem_buffer(|_| None).is_none());
+        assert!(s.mem_refused.load(Relaxed));
+        s.stop();
     }
 
     #[test]
