@@ -15,6 +15,7 @@ const LENGTHS = {
   180: "Deep. For manual memory timings or aggressive per-core undervolts. These faults can take hours to show.",
   480: "Overnight. The enthusiast bar. Every phase repeats in 30-minute rounds.",
 };
+let rowLimit = 50; // saved results on screen; "Show more" doubles it
 let live = {};
 let runSamples = []; // live chart points for the run on screen
 let shown = null; // { parts, title } of the open report
@@ -61,13 +62,26 @@ function renderHome() {
     e.textContent = "No results yet. Run the benchmark before you tune, then the stability test and the benchmark again after.";
     box.append(e);
   }
-  for (const r of records) {
+  addRows();
+  const parts = clientParts();
+  $("open-report").hidden = !(parts.stability || (parts.before && parts.after));
+}
+
+/** Adds the rows that rowLimit allows and the list does not have yet, newest first. */
+function addRows() {
+  const box = $("records");
+  const dates = dateFormat();
+  for (const r of records.slice(box.children.length, rowLimit)) {
     const row = document.createElement("div");
     row.className = "row";
+    row.tabIndex = -1; // focus lands here after "Show more" or a delete
+    row.role = "group"; // so a screen reader reads the label below when it does
     const [cls, text] = r.stability ? VERDICT_BADGE[r.stability.verdict] ?? ["", r.stability.verdict] : ["violet", `${fmtInt(r.bench.overall)} pts`];
     const st = r.stability;
     const what = st ? [`${st.test_name || "Stability"} test`, st.test === "full" && st.profile === "balanced" ? "" : st.profile_name, fmtDur(st.ran_secs)].filter(Boolean).join(" · ") : `Benchmark${r.label ? ` · ${r.label}` : ""}`;
-    row.innerHTML = `<span class="badge ${cls}">${esc(text)}</span><div class="row-info"><strong>${esc(what)}</strong><div class="meta">${esc(fmtDate(r.time))}${r.client ? ` · ${esc(r.client)}` : ""}</div></div>`;
+    const when = fmtDate(r.time, dates);
+    row.ariaLabel = `${text}, ${what}, ${when}`;
+    row.innerHTML = `<span class="badge ${cls}">${esc(text)}</span><div class="row-info"><strong>${esc(what)}</strong><div class="meta">${esc(when)}${r.client ? ` · ${esc(r.client)}` : ""}</div></div>`;
     const view = document.createElement("button");
     view.className = "btn";
     view.type = "button";
@@ -87,13 +101,17 @@ function renderHome() {
         return setTimeout(() => del.classList.remove("btn-danger"), 3000);
       }
       await invoke("delete_record", { id: r.id }).catch((e) => toast(errText(e), true));
+      const at = [...box.children].indexOf(row);
       await refresh();
+      // The focused button went with its row. Stay at that place in the list, but not on a delete button:
+      // a held Enter key would go on deleting.
+      if (at >= 0 && document.activeElement === document.body) box.children[Math.min(at, box.children.length - 1)].focus();
     };
     row.append(view, del);
     box.append(row);
   }
-  const parts = clientParts();
-  $("open-report").hidden = !(parts.stability || (parts.before && parts.after));
+  $("more").hidden = records.length <= rowLimit;
+  $("more").textContent = `Show more (${fmtInt(rowLimit)} of ${fmtInt(records.length)})`;
 }
 
 /** Radio choices built from the engine's catalog, so the UI never lists a test the engine lacks. */
@@ -239,6 +257,12 @@ $("lengths").onchange = lengthNote;
 lengthNote();
 $("start-benchmark").onclick = () => start("start_benchmark", { label: picked("label"), client: $("client").value.trim() });
 $("stop").onclick = () => invoke("stop");
+$("more").onclick = () => {
+  const firstNew = rowLimit;
+  rowLimit *= 2;
+  addRows();
+  $("records").children[firstNew].focus();
+};
 $("open-report").onclick = () => openReport(clientParts());
 $("report-back").onclick = () => show("home");
 $("report-print").onclick = () => window.print();

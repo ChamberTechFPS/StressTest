@@ -13,7 +13,12 @@ const fmtGhz = (mhz) => (mhz == null ? "–" : `${(mhz / 1000).toFixed(2)} GHz`)
 const fmtMhz = (mhz) => (mhz == null ? "–" : `${Math.round(mhz)} MHz`);
 const fmtW = (v) => (v == null ? "–" : `${Math.round(v)} W`);
 const fmtInt = (v) => (v == null ? "–" : Math.round(v).toLocaleString());
-const fmtDate = (unix) => new Date(unix * 1000).toLocaleString(undefined, { year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+// Making the formatter is the slow part, so a list makes one and shares it. Not kept for longer: it would miss a time zone change.
+const dateFormat = () => new Intl.DateTimeFormat(undefined, { year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+const fmtDate = (unix, format = dateFormat()) => {
+  const d = new Date(unix * 1000);
+  return isNaN(d) ? String(d) : format.format(d);
+};
 
 /** Changes smaller than this are run-to-run noise, not a result. */
 const MARGIN_PCT = 3;
@@ -252,6 +257,12 @@ if (typeof module !== "undefined" && require.main === module) {
   const assert = require("assert");
   assert.equal(fmtDur(192), "3 min 12 s");
   assert.equal(fmtDur(1800), "30 min");
+  const dates = dateFormat();
+  for (const t of [0, 1766500000, 1782900000, 1e18]) {
+    const today = new Date(t * 1000).toLocaleString(undefined, { year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+    assert.equal(fmtDate(t), today);
+    assert.equal(fmtDate(t, dates), today);
+  }
   assert.match(change(100, 112), /class="up">\+12\.0%/);
   assert.match(change(100, 101), /no real change/);
   assert.match(change(100, 90), /class="down">-10\.0%/);

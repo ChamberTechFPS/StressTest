@@ -168,6 +168,7 @@ main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px; }
 .row:first-child { border-top: 0; }
 .row-info { flex: 1; min-width: 0; }
 .row-info strong { font-size: 13px; }
+#more { display: flex; margin: 12px auto 0; }
 .empty { padding: 28px; text-align: center; color: var(--text-3); font-size: 13px; }
 
 /* Running */
